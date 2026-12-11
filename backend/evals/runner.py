@@ -644,6 +644,105 @@ class EvalMockLLMClient:
         return turn, usage
 
 
+_SCHEMA_EXCEPTIONS = (ValidationError, json.JSONDecodeError, ValueError, TypeError)
+
+
+class ObservingLLMClient:
+    """Telemetry proxy capturing LLM schema/parse and runtime errors across agent catchers."""
+
+    def __init__(self, inner: LLMClient) -> None:
+        self._inner = inner
+        self.schema_errors: list[str] = []
+        self.runtime_errors: list[str] = []
+
+    def _record_exception(self, exc: Exception) -> None:
+        detail = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, _SCHEMA_EXCEPTIONS):
+            self.schema_errors.append(detail)
+        else:
+            self.runtime_errors.append(detail)
+
+    async def complete_structured(
+        self,
+        messages: list[dict[str, Any]],
+        response_model: type[T],
+        temperature: float = 0.2,
+    ) -> tuple[T, UsageStats]:
+        try:
+            return await self._inner.complete_structured(
+                messages, response_model, temperature=temperature
+            )
+        except Exception as exc:
+            self._record_exception(exc)
+            raise
+
+    async def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float = 0.2,
+    ) -> tuple[ToolTurnResponse, UsageStats]:
+        try:
+            return await self._inner.complete_with_tools(
+                messages, tools, temperature=temperature
+            )
+        except Exception as exc:
+            self._record_exception(exc)
+            raise
+
+
+def _ensure_observing_client(llm_client: LLMClient) -> ObservingLLMClient:
+    if isinstance(llm_client, ObservingLLMClient):
+        return llm_client
+    return ObservingLLMClient(llm_client)
+
+
+def _build_error_case_result(
+    case: EvalCase,
+    observed: ObservingLLMClient,
+    elapsed_ms: float,
+    *,
+    exc: Exception | None = None,
+    usage: UsageStats | None = None,
+    model_name: str = "",
+    repair_attempts: int = 0,
+) -> CaseEvalResult:
+    """Build a failed CaseEvalResult differentiating schema errors from runtime/transport errors."""
+    is_schema_error = bool(observed.schema_errors) or (
+        exc is not None and isinstance(exc, (ValidationError, json.JSONDecodeError))
+    )
+    if observed.schema_errors:
+        detail = "; ".join(observed.schema_errors)
+    elif observed.runtime_errors:
+        detail = "; ".join(observed.runtime_errors)
+    elif exc is not None:
+        detail = f"{type(exc).__name__}: {exc}"
+    else:
+        detail = "Unknown LLM error"
+
+    prefix = "[SchemaError]" if is_schema_error else "[RuntimeError]"
+    total_tokens = 0
+    cost = 0.0
+    if usage is not None:
+        total_tokens = usage.total_tokens or (usage.prompt_tokens + usage.completion_tokens)
+        cost = estimate_cost_usd(model_name, usage.prompt_tokens, usage.completion_tokens)
+
+    return CaseEvalResult(
+        case_id=case.id,
+        category=case.category,
+        task_type=case.task_type,
+        schema_valid=False,
+        passed_at_1=False,
+        passed_at_repair=False,
+        latency_ms=round(elapsed_ms, 2),
+        total_tokens=total_tokens,
+        estimated_cost_usd=cost,
+        passed=False,
+        repair_attempts=repair_attempts,
+        error=f"{prefix} {detail}",
+    )
+
+
 def _match_expected_tools(
     expected_tools: list[dict[str, Any]],
     actual_calls: list[ToolCallDTO],
@@ -750,6 +849,7 @@ async def _eval_planner_case(
     llm_client: LLMClient,
     model_name: str,
 ) -> CaseEvalResult:
+    observed = _ensure_observing_client(llm_client)
     initial_state = _build_initial_state(case.constraints)
     syllabus_items = [SyllabusItemDTO.model_validate(item) for item in case.syllabus_items]
     protected_groups = _resolve_protected_groups(case.constraints)
@@ -762,39 +862,28 @@ async def _eval_planner_case(
             state=initial_state,
             goal=case.prompt,
             syllabus_items=syllabus_items,
-            llm_client=llm_client,
+            llm_client=observed,
             max_retries=max_retries,
             protected_groups=protected_groups,
             target_daily_lessons=target_daily_lessons,
         )
-    except (ValidationError, json.JSONDecodeError) as exc:
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        return CaseEvalResult(
-            case_id=case.id,
-            category=case.category,
-            task_type=case.task_type,
-            schema_valid=False,
-            passed_at_1=False,
-            passed_at_repair=False,
-            latency_ms=round(elapsed_ms, 2),
-            passed=False,
-            error=str(exc),
-        )
     except Exception as exc:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
-        return CaseEvalResult(
-            case_id=case.id,
-            category=case.category,
-            task_type=case.task_type,
-            schema_valid=False,
-            passed_at_1=False,
-            passed_at_repair=False,
-            latency_ms=round(elapsed_ms, 2),
-            passed=False,
-            error=str(exc),
+        return _build_error_case_result(
+            case, observed, elapsed_ms, exc=exc, model_name=model_name
         )
 
     elapsed_ms = (time.perf_counter() - started) * 1000.0
+    if observed.schema_errors or observed.runtime_errors:
+        return _build_error_case_result(
+            case,
+            observed,
+            elapsed_ms,
+            usage=result.usage,
+            model_name=model_name,
+            repair_attempts=result.repair_attempts,
+        )
+
     total_tokens = result.usage.total_tokens or (
         result.usage.prompt_tokens + result.usage.completion_tokens
     )
@@ -877,6 +966,7 @@ async def _eval_chat_edit_case(
     llm_client: LLMClient,
     model_name: str,
 ) -> CaseEvalResult:
+    observed = _ensure_observing_client(llm_client)
     initial_state = _build_initial_state(case.constraints)
     protected_groups = _resolve_protected_groups(case.constraints)
     store = BackendStore(":memory:")
@@ -887,42 +977,28 @@ async def _eval_chat_edit_case(
             session_id=f"eval_{model_name}_{case.id}",
             user_message=case.prompt,
             state=initial_state,
-            llm_client=llm_client,
+            llm_client=observed,
             store=store,
             protected_groups=protected_groups,
         )
-    except (ValidationError, json.JSONDecodeError, ValueError) as exc:
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        store.close()
-        return CaseEvalResult(
-            case_id=case.id,
-            category=case.category,
-            task_type=case.task_type,
-            schema_valid=False,
-            passed_at_1=False,
-            passed_at_repair=False,
-            latency_ms=round(elapsed_ms, 2),
-            passed=False,
-            error=str(exc),
-        )
     except Exception as exc:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
-        store.close()
-        return CaseEvalResult(
-            case_id=case.id,
-            category=case.category,
-            task_type=case.task_type,
-            schema_valid=False,
-            passed_at_1=False,
-            passed_at_repair=False,
-            latency_ms=round(elapsed_ms, 2),
-            passed=False,
-            error=str(exc),
+        return _build_error_case_result(
+            case, observed, elapsed_ms, exc=exc, model_name=model_name
         )
     finally:
         store.close()
 
     elapsed_ms = (time.perf_counter() - started) * 1000.0
+    if observed.schema_errors or observed.runtime_errors:
+        return _build_error_case_result(
+            case,
+            observed,
+            elapsed_ms,
+            usage=result.usage,
+            model_name=model_name,
+        )
+
     total_tokens = result.usage.total_tokens or (
         result.usage.prompt_tokens + result.usage.completion_tokens
     )
@@ -1042,6 +1118,7 @@ async def _eval_syllabus_case(
     llm_client: LLMClient,
     model_name: str,
 ) -> CaseEvalResult:
+    observed = _ensure_observing_client(llm_client)
     index = LocalChunkIndex(":memory:")
     started = time.perf_counter()
     try:
@@ -1055,40 +1132,16 @@ async def _eval_syllabus_case(
         items, usage = await decompose_to_backlog(
             doc,
             lesson_minutes=lesson_minutes,
-            llm_client=llm_client,
+            llm_client=observed,
             chunk_index=index,
         )
-    except (ValidationError, json.JSONDecodeError) as exc:
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        index.close()
-        return CaseEvalResult(
-            case_id=case.id,
-            category=case.category,
-            task_type=case.task_type,
-            schema_valid=False,
-            passed_at_1=False,
-            passed_at_repair=False,
-            latency_ms=round(elapsed_ms, 2),
-            passed=False,
-            error=str(exc),
-        )
-    except Exception as exc:
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        index.close()
-        return CaseEvalResult(
-            case_id=case.id,
-            category=case.category,
-            task_type=case.task_type,
-            schema_valid=False,
-            passed_at_1=False,
-            passed_at_repair=False,
-            latency_ms=round(elapsed_ms, 2),
-            passed=False,
-            error=str(exc),
-        )
 
-    try:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
+        if observed.schema_errors or observed.runtime_errors:
+            return _build_error_case_result(
+                case, observed, elapsed_ms, usage=usage, model_name=model_name
+            )
+
         total_tokens = usage.total_tokens or (usage.prompt_tokens + usage.completion_tokens)
         cost = estimate_cost_usd(model_name, usage.prompt_tokens, usage.completion_tokens)
 
@@ -1122,6 +1175,11 @@ async def _eval_syllabus_case(
             passed=passed,
             error=err_msg,
         )
+    except Exception as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return _build_error_case_result(
+            case, observed, elapsed_ms, exc=exc, model_name=model_name
+        )
     finally:
         index.close()
 
@@ -1133,23 +1191,33 @@ async def evaluate_single_case(
     *,
     base_url: str = "",
     api_key: str = "",
+    llm_client: LLMClient | None = None,
 ) -> CaseEvalResult:
     """Execute and grade one evaluation case under mock or live OpenAI-compatible client."""
-    llm_client: LLMClient
-    if mode == "mock":
-        llm_client = EvalMockLLMClient(model_name=model_name, case=case)
+    owned_live_client: OpenAICompatibleClient | None = None
+    active_client: LLMClient
+    if llm_client is not None:
+        active_client = llm_client
+    elif mode == "mock":
+        active_client = EvalMockLLMClient(model_name=model_name, case=case)
     else:
-        llm_client = OpenAICompatibleClient(
+        owned_live_client = OpenAICompatibleClient(
             base_url=base_url,
             api_key=api_key,
             model=model_name,
         )
+        active_client = owned_live_client
 
-    if case.task_type == "planner":
-        return await _eval_planner_case(case, llm_client, model_name)
-    if case.task_type == "chat_edit":
-        return await _eval_chat_edit_case(case, llm_client, model_name)
-    return await _eval_syllabus_case(case, llm_client, model_name)
+    observed = _ensure_observing_client(active_client)
+    try:
+        if case.task_type == "planner":
+            return await _eval_planner_case(case, observed, model_name)
+        if case.task_type == "chat_edit":
+            return await _eval_chat_edit_case(case, observed, model_name)
+        return await _eval_syllabus_case(case, observed, model_name)
+    finally:
+        if owned_live_client is not None:
+            await owned_live_client.aclose()
 
 
 async def run_eval_suite_with_results(
@@ -1175,15 +1243,29 @@ async def run_eval_suite_with_results(
 
     for model_name in target_models:
         model_results: list[CaseEvalResult] = []
-        for case in cases:
-            res = await evaluate_single_case(
-                case,
-                mode=mode,
-                model_name=model_name,
+        live_client: OpenAICompatibleClient | None = (
+            OpenAICompatibleClient(
                 base_url=settings.openai_base_url,
                 api_key=settings.openai_api_key,
+                model=model_name,
             )
-            model_results.append(res)
+            if mode == "live"
+            else None
+        )
+        try:
+            for case in cases:
+                res = await evaluate_single_case(
+                    case,
+                    mode=mode,
+                    model_name=model_name,
+                    base_url=settings.openai_base_url,
+                    api_key=settings.openai_api_key,
+                    llm_client=live_client,
+                )
+                model_results.append(res)
+        finally:
+            if live_client is not None:
+                await live_client.aclose()
 
         results_by_model[model_name] = model_results
         summaries.append(compute_eval_summary(model_name, mode, model_results))

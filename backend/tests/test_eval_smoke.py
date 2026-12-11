@@ -222,3 +222,218 @@ async def test_live_mode_requires_configured_api_key(monkeypatch: pytest.MonkeyP
             await run_eval_suite(mode="live", models=["deepseek-chat"])
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_schema_and_runtime_errors_inside_agents_mark_schema_valid_false():
+    import json as json_mod
+    from typing import Any, TypeVar
+
+    from pydantic import BaseModel, ValidationError
+
+    from app.agents.planner_graph import LLMPlanDraft
+    from app.schemas.schedule import UsageStats
+    from evals.runner import evaluate_single_case, load_dataset
+
+    T = TypeVar("T", bound=BaseModel)
+
+    class FailingMockLLMClient:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        async def complete_structured(
+            self,
+            messages: list[dict[str, Any]],
+            response_model: type[T],
+            temperature: float = 0.2,
+        ) -> tuple[T, UsageStats]:
+            raise self._exc
+
+        async def complete_with_tools(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]],
+            temperature: float = 0.2,
+        ) -> tuple[Any, UsageStats]:
+            raise self._exc
+
+    cases = {c.id: c for c in load_dataset()}
+
+    # 1) ValidationError in planner (caught internally by run_schedule_planner) -> schema_valid=False
+    captured_validation_exc: ValidationError | None = None
+    try:
+        LLMPlanDraft.model_validate_json("{not valid json")
+    except ValidationError as exc:
+        captured_validation_exc = exc
+    assert captured_validation_exc is not None
+    planner_res = await evaluate_single_case(
+        cases["std_01"],
+        mode="mock",
+        model_name="broken-model",
+        llm_client=FailingMockLLMClient(captured_validation_exc),
+    )
+    assert planner_res.schema_valid is False
+    assert planner_res.passed is False
+    assert planner_res.passed_at_1 is False
+    assert planner_res.passed_at_repair is False
+    assert "[SchemaError]" in (planner_res.error or "")
+
+    # 2) json.JSONDecodeError in planner -> schema_valid=False
+    json_exc = json_mod.JSONDecodeError("Expecting value", "{bad", 1)
+    planner_json_res = await evaluate_single_case(
+        cases["std_01"],
+        mode="mock",
+        model_name="broken-model",
+        llm_client=FailingMockLLMClient(json_exc),
+    )
+    assert planner_json_res.schema_valid is False
+    assert planner_json_res.passed is False
+    assert "[SchemaError]" in (planner_json_res.error or "")
+
+    # 3) Malformed tool-args ValueError on amb_01 whose text contains clarification marker ("请确认")
+    # must NOT falsely pass as a clarification!
+    amb_res = await evaluate_single_case(
+        cases["amb_01"],
+        mode="mock",
+        model_name="broken-model",
+        llm_client=FailingMockLLMClient(ValueError("请确认工具参数 JSON 格式错误")),
+    )
+    assert amb_res.schema_valid is False
+    assert amb_res.passed is False
+    assert amb_res.passed_at_1 is False
+    assert amb_res.passed_at_repair is False
+    assert "[SchemaError]" in (amb_res.error or "")
+
+    # 4) Malformed tool-args ValueError on scope_01 -> schema_valid=False, passed=False
+    scope_res = await evaluate_single_case(
+        cases["scope_01"],
+        mode="mock",
+        model_name="broken-model",
+        llm_client=FailingMockLLMClient(ValueError("Tool arguments must decode to a JSON object")),
+    )
+    assert scope_res.schema_valid is False
+    assert scope_res.passed is False
+    assert "[SchemaError]" in (scope_res.error or "")
+
+    # 5) ValidationError in syllabus decomposer -> schema_valid=False, passed=False
+    syl_res = await evaluate_single_case(
+        cases["syl_01"],
+        mode="mock",
+        model_name="broken-model",
+        llm_client=FailingMockLLMClient(captured_validation_exc),
+    )
+    assert syl_res.schema_valid is False
+    assert syl_res.passed is False
+    assert "[SchemaError]" in (syl_res.error or "")
+
+    # 6) Non-schema RuntimeError in both planner and amb_01 -> schema_valid=False, passed=False
+    runtime_res = await evaluate_single_case(
+        cases["amb_01"],
+        mode="mock",
+        model_name="broken-model",
+        llm_client=FailingMockLLMClient(RuntimeError("upstream timeout")),
+    )
+    assert runtime_res.schema_valid is False
+    assert runtime_res.passed is False
+    assert "[RuntimeError]" in (runtime_res.error or "")
+    assert "upstream timeout" in (runtime_res.error or "")
+
+    planner_runtime_res = await evaluate_single_case(
+        cases["std_01"],
+        mode="mock",
+        model_name="broken-model",
+        llm_client=FailingMockLLMClient(RuntimeError("connection reset")),
+    )
+    assert planner_runtime_res.schema_valid is False
+    assert planner_runtime_res.passed is False
+    assert "[RuntimeError]" in (planner_runtime_res.error or "")
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_client_aclose_closes_underlying_async_client():
+    from app.llm.client import OpenAICompatibleClient
+
+    class DummyInnerClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    dummy = DummyInnerClient()
+    client = OpenAICompatibleClient(
+        base_url="https://example.com/v1",
+        api_key="sk-test",
+        model="deepseek-chat",
+        client=dummy,  # type: ignore[arg-type]
+    )
+    await client.aclose()
+    assert dummy.closed is True
+
+
+@pytest.mark.asyncio
+async def test_live_mode_reuses_and_closes_one_client_per_model(monkeypatch: pytest.MonkeyPatch):
+    from typing import Any, TypeVar
+
+    from pydantic import BaseModel
+
+    from app.config import get_settings
+    from app.llm.client import ToolTurnResponse
+    from app.schemas.schedule import UsageStats
+    from evals import runner
+
+    T = TypeVar("T", bound=BaseModel)
+    created_clients: list[Any] = []
+
+    class FakeLiveClient:
+        def __init__(self, base_url: str, api_key: str, model: str) -> None:
+            self.base_url = base_url
+            self.api_key = api_key
+            self.model = model
+            self.closed = False
+            self.calls = 0
+            created_clients.append(self)
+
+        async def complete_structured(
+            self,
+            messages: list[dict[str, Any]],
+            response_model: type[T],
+            temperature: float = 0.2,
+        ) -> tuple[T, UsageStats]:
+            raise AssertionError("Only ambiguous_clarification cases are selected here.")
+
+        async def complete_with_tools(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]],
+            temperature: float = 0.2,
+        ) -> tuple[ToolTurnResponse, UsageStats]:
+            self.calls += 1
+            return ToolTurnResponse(content="请问您想调整哪一天的哪一节课？"), UsageStats(
+                prompt_tokens=100,
+                completion_tokens=20,
+                total_tokens=120,
+                model=self.model,
+            )
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-test-key")
+    get_settings.cache_clear()
+    monkeypatch.setattr(runner, "OpenAICompatibleClient", FakeLiveClient)
+    try:
+        summaries = await runner.run_eval_suite(
+            mode="live",
+            models=["model-a", "model-b"],
+            categories={"ambiguous_clarification"},
+        )
+    finally:
+        get_settings.cache_clear()
+
+    assert len(summaries) == 2
+    assert len(created_clients) == 2
+    assert [c.model for c in created_clients] == ["model-a", "model-b"]
+    assert all(c.calls == 6 for c in created_clients)
+    assert all(c.closed is True for c in created_clients)
+

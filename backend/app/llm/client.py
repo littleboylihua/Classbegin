@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import time
@@ -204,3 +205,11 @@ class OpenAICompatibleClient:
             tool_calls=parsed_calls,
         )
         return turn, self._build_usage_stats(response, elapsed_ms)
+
+    async def aclose(self) -> None:
+        """Close the underlying AsyncOpenAI HTTP client connection pool."""
+        close_fn = getattr(self._client, "close", None)
+        if callable(close_fn):
+            result = close_fn()
+            if inspect.isawaitable(result):
+                await result
