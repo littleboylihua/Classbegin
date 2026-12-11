@@ -1,9 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AppState,
-  Platform,
   Pressable,
-  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   View,
@@ -39,6 +37,44 @@ const VALID_SOUNDS: ReadonlySet<BellSoundId> = new Set([
   'prep_bell',
   'gentle_chime',
 ]);
+
+interface NotifeeAppBridge {
+  onForegroundEvent?: (observer: (event: NotifeeEvent) => void) => () => void;
+  onBackgroundEvent?: (observer: (event: NotifeeEvent) => Promise<void>) => void;
+  cancelDisplayedNotification?: (id: string) => Promise<void>;
+}
+
+function getNotifeeBridge(): {
+  notifee?: NotifeeAppBridge;
+  deliveredType: number;
+} | null {
+  try {
+    // Lazy require keeps Expo Go / Jest / non-native dev environments safe.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const notifeeMod = require('@notifee/react-native') as {
+      default?: NotifeeAppBridge;
+      EventType?: {
+        DELIVERED?: number;
+      };
+    };
+    return {
+      notifee: notifeeMod.default,
+      deliveredType: notifeeMod.EventType?.DELIVERED ?? 3,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Register headless Notifee background handler once at module load outside <App />.
+try {
+  const bridge = getNotifeeBridge();
+  bridge?.notifee?.onBackgroundEvent?.(async () => {
+    // 2A bells play directly via OS high-importance notification channel when backgrounded.
+  });
+} catch {
+  // Graceful fallback outside Android/iOS native dev builds.
+}
 
 function resolveSoundFromNotification(
   sound?: string,
@@ -101,9 +137,7 @@ function ScheduleAndStatsScreen(): React.JSX.Element {
       {subTab === 'schedule' ? (
         <ScheduleEditorScreen embedded />
       ) : (
-        <View style={styles.embeddedStatsWrap}>
-          <StatsScreen />
-        </View>
+        <StatsScreen embedded />
       )}
     </SafeAreaView>
   );
@@ -137,27 +171,9 @@ export default function App(): React.JSX.Element {
 
     let unsubscribeForeground: (() => void) | null = null;
     try {
-      // Lazy require keeps Expo Go / Jest / non-native dev environments safe.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const notifeeMod = require('@notifee/react-native') as {
-        default?: {
-          onForegroundEvent?: (observer: (event: NotifeeEvent) => void) => () => void;
-          onBackgroundEvent?: (observer: (event: NotifeeEvent) => Promise<void>) => void;
-          cancelDisplayedNotification?: (id: string) => Promise<void>;
-        };
-        EventType?: {
-          DELIVERED?: number;
-        };
-      };
-
-      const notifee = notifeeMod.default;
-      const deliveredType = notifeeMod.EventType?.DELIVERED ?? 3;
-
-      if (notifee?.onBackgroundEvent) {
-        notifee.onBackgroundEvent(async () => {
-          // 2A bells play directly via OS high-importance notification channel when backgrounded.
-        });
-      }
+      const bridge = getNotifeeBridge();
+      const notifee = bridge?.notifee;
+      const deliveredType = bridge?.deliveredType ?? 3;
 
       if (notifee?.onForegroundEvent) {
         unsubscribeForeground = notifee.onForegroundEvent((event: NotifeeEvent) => {
@@ -192,7 +208,7 @@ export default function App(): React.JSX.Element {
             } catch {
               // Ignore cancel errors if notification already dismissed.
             }
-          });
+          }).catch(() => undefined);
         });
       }
     } catch {
@@ -321,11 +337,6 @@ const styles = StyleSheet.create({
   segmentBtnTextActive: {
     color: '#14332B',
     fontWeight: '700',
-  },
-  embeddedStatsWrap: {
-    flex: 1,
-    overflow: 'hidden',
-    marginTop: Platform.OS === 'android' ? -(RNStatusBar.currentHeight ?? 0) : 0,
   },
   errorToast: {
     backgroundColor: '#FEF2F2',

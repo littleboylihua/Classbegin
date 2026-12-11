@@ -61,6 +61,7 @@ export function SettingsScreen(): React.JSX.Element {
   const audioPlayer = useMemo(() => createExpoAudioPlayer(), []);
 
   const [isTogglingMute, setIsTogglingMute] = useState(false);
+  const [muteError, setMuteError] = useState<string | null>(null);
   const [playingSound, setPlayingSound] = useState<BellSoundId | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [urlInput, setUrlInput] = useState(backendUrl);
@@ -77,9 +78,13 @@ export function SettingsScreen(): React.JSX.Element {
     if (isTogglingMute) {
       return;
     }
+    setMuteError(null);
     setIsTogglingMute(true);
     try {
       await toggleMuteToday();
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setMuteError(`切换今日静音模式失败，请重试（${detail}）`);
     } finally {
       setIsTogglingMute(false);
     }
@@ -142,6 +147,11 @@ export function SettingsScreen(): React.JSX.Element {
               thumbColor={isMutedToday ? '#14332B' : '#FFFFFF'}
             />
           </View>
+          {muteError ? (
+            <View style={styles.errorBanner}>
+              <Text style={styles.errorText}>{muteError}</Text>
+            </View>
+          ) : null}
         </View>
 
         {/* Bell sound auditions */}

@@ -151,6 +151,7 @@ export function ScheduleEditorScreen({
   const [scopePromptVisible, setScopePromptVisible] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const activeTemplateId = weekdayMap[selectedDay] ?? '';
   const activeTemplate = useMemo(
@@ -202,6 +203,7 @@ export function ScheduleEditorScreen({
 
   const applyBatchRecalculation = (classMin: number, breakMin: number) => {
     setStatusMessage(null);
+    setErrorBanner(null);
     if (!Number.isInteger(classMin) || !Number.isInteger(breakMin)) {
       setBatchViolations([
         {
@@ -336,6 +338,7 @@ export function ScheduleEditorScreen({
     setScopePromptVisible(false);
     setIsSaving(true);
     setStatusMessage(null);
+    setErrorBanner(null);
     try {
       const normalized = normalizeBlocksForDay(draftBlocks, activeTemplateId);
       const reason = `编辑${WEEKDAY_NAMES[selectedDay]}作息 (${scope})`;
@@ -346,6 +349,9 @@ export function ScheduleEditorScreen({
           ? `已为${WEEKDAY_NAMES[selectedDay]}创建独立作息副本并更新 48 小时铃声队列`
           : '已同步更新作息模板并刷新 48 小时铃声队列',
       );
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setErrorBanner(`保存作息失败，请重试（${detail}）`);
     } finally {
       setIsSaving(false);
     }
@@ -366,6 +372,7 @@ export function ScheduleEditorScreen({
     setDraftBlocks(persistedBlocks);
     setBatchViolations([]);
     setIsDirty(false);
+    setErrorBanner(null);
     setStatusMessage('已还原为当前已保存的作息配置');
   };
 
@@ -375,6 +382,7 @@ export function ScheduleEditorScreen({
     }
     setIsSaving(true);
     setStatusMessage(null);
+    setErrorBanner(null);
     try {
       const restored = await undoLastSnapshot();
       if (restored) {
@@ -382,6 +390,9 @@ export function ScheduleEditorScreen({
         setBatchViolations([]);
         setStatusMessage('已撤销上次修改并恢复 48 小时铃声队列');
       }
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setErrorBanner(`撤销上次修改失败，请重试（${detail}）`);
     } finally {
       setIsSaving(false);
     }
@@ -427,6 +438,7 @@ export function ScheduleEditorScreen({
                 onPress={() => {
                   setSelectedDay(day);
                   setStatusMessage(null);
+                  setErrorBanner(null);
                 }}
               >
                 <Text style={[styles.dayTabLabel, active && styles.dayTabLabelActive]}>
@@ -467,6 +479,16 @@ export function ScheduleEditorScreen({
             </View>
             <Pressable style={styles.overflowDismissBtn} onPress={clearOverflowWarnings}>
               <Text style={styles.overflowDismissText}>知道了</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Error feedback */}
+        {errorBanner ? (
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorBannerText}>{errorBanner}</Text>
+            <Pressable style={styles.errorDismissBtn} onPress={() => setErrorBanner(null)}>
+              <Text style={styles.errorDismissText}>关闭</Text>
             </Pressable>
           </View>
         ) : null}
@@ -1000,6 +1022,36 @@ const styles = StyleSheet.create({
     color: '#065F46',
     fontSize: 12,
     fontWeight: '600',
+  },
+  errorBanner: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#EF4444',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    color: '#991B1B',
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  errorDismissBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  errorDismissText: {
+    color: '#991B1B',
+    fontSize: 11,
+    fontWeight: '700',
   },
   batchCard: {
     backgroundColor: '#FFFFFF',

@@ -18,7 +18,11 @@ function formatPercent(ratio: number): string {
   return `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%`;
 }
 
-export function StatsScreen(): React.JSX.Element {
+export interface StatsScreenProps {
+  embedded?: boolean;
+}
+
+export function StatsScreen({ embedded = false }: StatsScreenProps = {}): React.JSX.Element {
   const weeklyStats = useAppStore((s) => s.weeklyStats);
   const recentLogs = useAppStore((s) => s.recentLogs);
 
@@ -33,9 +37,8 @@ export function StatsScreen(): React.JSX.Element {
     [recentLogs],
   );
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+  const content = (
+    <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={styles.header}>
           <Text style={styles.pageTitle}>出勤与学习统计</Text>
           <Text style={styles.pageSubtitle}>近 7 天本地自律打卡汇总（离线实时更新）</Text>
@@ -133,8 +136,13 @@ export function StatsScreen(): React.JSX.Element {
           )}
         </View>
       </ScrollView>
-    </SafeAreaView>
   );
+
+  if (embedded) {
+    return <View style={styles.embeddedContainer}>{content}</View>;
+  }
+
+  return <SafeAreaView style={styles.safeArea}>{content}</SafeAreaView>;
 }
 
 const styles = StyleSheet.create({
@@ -142,6 +150,10 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#F5F6F2',
     paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0,
+  },
+  embeddedContainer: {
+    flex: 1,
+    backgroundColor: '#F5F6F2',
   },
   scrollContent: {
     padding: 16,
