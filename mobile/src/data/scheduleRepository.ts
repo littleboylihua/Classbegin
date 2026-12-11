@@ -141,8 +141,13 @@ function assertValidStatePayload(state: ScheduleSnapshotPayload): void {
     }
   }
 
+  const assignmentIds = new Set<string>();
   const slotKeys = new Set<string>();
   for (const assignment of state.assignments) {
+    if (assignmentIds.has(assignment.id)) {
+      throw new Error(`Duplicate assignment id "${assignment.id}" in schedule state.`);
+    }
+    assignmentIds.add(assignment.id);
     assertValidDayOfWeek(assignment.dayOfWeek);
     if (!Number.isInteger(assignment.slotIndex) || assignment.slotIndex <= 0) {
       throw new Error(`Invalid assignment slotIndex ${assignment.slotIndex}.`);
@@ -297,9 +302,34 @@ async function insertBlocksInTx(
   }
 }
 
+function stripTemplatePrefix(blockId: string, sourceTemplateId: string): string {
+  const prefix = `${sourceTemplateId}:`;
+  return blockId.startsWith(prefix) ? blockId.slice(prefix.length) : blockId;
+}
+
+function scopeBlockForTemplate(
+  block: TimeBlock,
+  targetTemplateId: string,
+  forceRescope: boolean,
+): TimeBlock {
+  const isForeignTemplate = block.templateId !== '' && block.templateId !== targetTemplateId;
+  if (!forceRescope && !isForeignTemplate) {
+    return {
+      ...block,
+      templateId: targetTemplateId,
+    };
+  }
+  const baseId = block.templateId !== '' ? stripTemplatePrefix(block.id, block.templateId) : block.id;
+  return {
+    ...block,
+    id: `${targetTemplateId}:${baseId}`,
+    templateId: targetTemplateId,
+  };
+}
+
 async function insertAssignmentInTx(db: SqliteLike, assignment: WeeklyAssignment): Promise<void> {
   await db.runAsync(
-    `INSERT OR REPLACE INTO weekly_assignments
+    `INSERT INTO weekly_assignments
        (id, day_of_week, slot_index, subject, task_detail, syllabus_item_id, source_ref, color_hex)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
@@ -453,8 +483,6 @@ export class ScheduleRepository {
       );
       const boundDays = sharedRows.map((r) => r.day_of_week);
       const shouldClone = scope === 'day_only' && boundDays.length > 1;
-
-      let blocksToPersist: TimeBlock[];
       let affectedDays: number[];
 
       if (shouldClone) {
@@ -472,12 +500,6 @@ export class ScheduleRepository {
           `UPDATE weekday_template_map SET template_id = ? WHERE day_of_week = ?`,
           [targetTemplateId, dayOfWeek],
         );
-
-        blocksToPersist = blocks.map((block) => ({
-          ...block,
-          id: `${targetTemplateId}:${block.id}`,
-          templateId: targetTemplateId,
-        }));
         affectedDays = [dayOfWeek];
       } else {
         targetTemplateId = binding.template_id;
@@ -486,14 +508,12 @@ export class ScheduleRepository {
           [nowMs, targetTemplateId],
         );
         await this.db.runAsync(`DELETE FROM time_blocks WHERE template_id = ?`, [targetTemplateId]);
-
-        blocksToPersist = blocks.map((block) => ({
-          ...block,
-          templateId: targetTemplateId,
-        }));
         affectedDays = boundDays;
       }
 
+      const blocksToPersist = blocks.map((block) =>
+        scopeBlockForTemplate(block, targetTemplateId, shouldClone),
+      );
       await insertBlocksInTx(this.db, targetTemplateId, blocksToPersist);
 
       const validSlotSet = new Set<number>();
@@ -523,7 +543,63 @@ export class ScheduleRepository {
 
   async upsertAssignment(assignment: WeeklyAssignment): Promise<void> {
     assertValidDayOfWeek(assignment.dayOfWeek);
-    await insertAssignmentInTx(this.db, assignment);
+    await this.db.withTransactionAsync(async () => {
+      const existingById = await this.db.getFirstAsync<{
+        day_of_week: number;
+        slot_index: number;
+      }>(
+        `SELECT day_of_week, slot_index FROM weekly_assignments WHERE id = ?`,
+        [assignment.id],
+      );
+      if (
+        existingById &&
+        (existingById.day_of_week !== assignment.dayOfWeek ||
+          existingById.slot_index !== assignment.slotIndex)
+      ) {
+        throw new Error(
+          `Duplicate assignment id "${assignment.id}" already belongs to day ${existingById.day_of_week}, slot ${existingById.slot_index}.`,
+        );
+      }
+
+      if (existingById) {
+        await this.db.runAsync(
+          `UPDATE weekly_assignments
+           SET subject = ?, task_detail = ?, syllabus_item_id = ?, source_ref = ?, color_hex = ?
+           WHERE id = ?`,
+          [
+            assignment.subject,
+            assignment.taskDetail,
+            assignment.syllabusItemId,
+            assignment.sourceRef,
+            assignment.colorHex,
+            assignment.id,
+          ],
+        );
+        return;
+      }
+
+      await this.db.runAsync(
+        `INSERT INTO weekly_assignments
+           (id, day_of_week, slot_index, subject, task_detail, syllabus_item_id, source_ref, color_hex)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(day_of_week, slot_index) DO UPDATE SET
+           subject = excluded.subject,
+           task_detail = excluded.task_detail,
+           syllabus_item_id = excluded.syllabus_item_id,
+           source_ref = excluded.source_ref,
+           color_hex = excluded.color_hex`,
+        [
+          assignment.id,
+          assignment.dayOfWeek,
+          assignment.slotIndex,
+          assignment.subject,
+          assignment.taskDetail,
+          assignment.syllabusItemId,
+          assignment.sourceRef,
+          assignment.colorHex,
+        ],
+      );
+    });
   }
 
   async deleteAssignment(dayOfWeek: number, slotIndex: number): Promise<void> {

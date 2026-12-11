@@ -2,6 +2,7 @@ import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 import { initDatabase, SqlBindValue, SqliteLike, SqliteRunResult } from '../../src/data/database';
 import { ScheduleRepository } from '../../src/data/scheduleRepository';
 import { AttendanceRepository } from '../../src/data/attendanceRepository';
+import { createDefaultScheduleBundle } from '../../src/domain/defaultSchedule';
 import { TimeBlock, WeeklyAssignment } from '../../src/domain/types';
 
 function normalizeParams(params?: SqlBindValue[]): Array<number | string | Uint8Array | null> {
@@ -333,6 +334,35 @@ describe('SQLite Repositories (ScheduleRepository & AttendanceRepository)', () =
     expect(afterRollback.templates).toHaveLength(2);
     expect(afterRollback.weekdayMap[2]).toBe('tpl_default_weekday');
     expect(afterRollback.snapshots.some((s) => s.reason === 'rolled_back_snap')).toBe(false);
+
+    // Regression (Fix 1): overwriting an unshared cloned day with blocks copied from another template re-scopes IDs cleanly
+    const freshDefaultBlocks = createDefaultScheduleBundle(0).blocks;
+    const resetWed = await scheduleRepo.saveBlocksWithScope(
+      3,
+      freshDefaultBlocks,
+      'day_only',
+      undefined,
+      1700000185000,
+    );
+    expect(resetWed.templateId).toBe(result.templateId);
+    expect(resetWed.overflowAssignments).toEqual([]);
+    const afterResetWed = await scheduleRepo.getFullState();
+    const resetWedBlocks = afterResetWed.blocksByTemplateId[result.templateId];
+    expect(resetWedBlocks).toHaveLength(14);
+    expect(resetWedBlocks.every((b) => b.id.startsWith(`${result.templateId}:`))).toBe(true);
+    expect(afterResetWed.blocksByTemplateId['tpl_default_weekday']).toHaveLength(13);
+
+    // Copying from Wednesday's cloned template to a newly cloned Tuesday strips Wednesday's prefix instead of stacking prefixes
+    const tueFromWed = await scheduleRepo.saveBlocksWithScope(
+      2,
+      resetWedBlocks,
+      'day_only',
+      undefined,
+      1700000190000,
+    );
+    const afterTueCopy = await scheduleRepo.getFullState();
+    const tueBlocks = afterTueCopy.blocksByTemplateId[tueFromWed.templateId];
+    expect(tueBlocks.every((b) => b.id.startsWith(`${tueFromWed.templateId}:`) && !b.id.includes(result.templateId))).toBe(true);
   });
 
   it('Test 3 (Review Focus #5): saveSnapshot and restoreSnapshot atomically restore templates, blocks, weekdayMap, and assignments', async () => {
@@ -401,6 +431,63 @@ describe('SQLite Repositories (ScheduleRepository & AttendanceRepository)', () =
     ).rejects.toThrow(/INVALID_RANGE/);
     const afterFailedApply = await scheduleRepo.getFullState();
     expect(afterFailedApply.snapshots.some((s) => s.reason === 'invalid_ai_apply')).toBe(false);
+
+    // Regression (Fix 2): assignment.id reuse across different slots raises explicit error without deleting other slots
+    const reusedId = afterFailedApply.assignments.find(
+      (a) => a.dayOfWeek === 1 && a.slotIndex === 1,
+    )!.id;
+    // Empty target slot with reused id
+    await expect(
+      scheduleRepo.upsertAssignment({
+        ...makeAssignment(4, 2, '概率论'),
+        id: reusedId,
+      }),
+    ).rejects.toThrow(/Duplicate assignment id/i);
+    // Occupied target slot with reused id
+    await expect(
+      scheduleRepo.upsertAssignment({
+        ...makeAssignment(5, 2, '编译原理'),
+        id: reusedId,
+      }),
+    ).rejects.toThrow(/Duplicate assignment id/i);
+
+    // Updating the same (dayOfWeek, slotIndex) with either same id or a new id succeeds cleanly
+    await scheduleRepo.upsertAssignment({
+      ...makeAssignment(1, 1, '高等数学（进阶）'),
+      id: reusedId,
+    });
+    await scheduleRepo.upsertAssignment({
+      ...makeAssignment(1, 1, '高等数学（冲刺）'),
+      id: 'new_id_same_slot',
+    });
+
+    const afterUpsertChecks = await scheduleRepo.getFullState();
+    const monSlot1 = afterUpsertChecks.assignments.find(
+      (a) => a.dayOfWeek === 1 && a.slotIndex === 1,
+    );
+    const friSlot2 = afterUpsertChecks.assignments.find(
+      (a) => a.dayOfWeek === 5 && a.slotIndex === 2,
+    );
+    expect(monSlot1).toMatchObject({ id: reusedId, subject: '高等数学（冲刺）' });
+    expect(friSlot2?.subject).toBe('计算机网络');
+    expect(afterUpsertChecks.assignments.some((a) => a.dayOfWeek === 4 && a.slotIndex === 2)).toBe(
+      false,
+    );
+
+    // applyFullStateAtomically rejects duplicate assignment.id in state payload
+    await expect(
+      scheduleRepo.applyFullStateAtomically(
+        {
+          ...nextState,
+          assignments: [
+            makeAssignment(1, 1, '科目A'),
+            { ...makeAssignment(6, 1, '科目B'), id: 'asg_d1_s1' },
+          ],
+        },
+        'dup_assignment_id',
+        1700000320000,
+      ),
+    ).rejects.toThrow(/Duplicate assignment id/i);
   });
 
   it('Test 4 (AttendanceRepository): recordCheckIn, recordCompletion, getLogsInRange, and getWeeklyStats', async () => {
