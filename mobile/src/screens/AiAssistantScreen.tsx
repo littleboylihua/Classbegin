@@ -150,6 +150,14 @@ export function AiAssistantScreen(): React.JSX.Element {
   const [isUploadingSyllabus, setIsUploadingSyllabus] = useState(false);
   const [updatingItemId, setUpdatingItemId] = useState<string | null>(null);
   const hasLoadedSyllabusRef = useRef(false);
+  const syllabusLoadSeqRef = useRef(0);
+  const syllabusInFlightRef = useRef<{
+    seq: number;
+    url: string;
+    promise: Promise<SyllabusItem[] | null>;
+  } | null>(null);
+  const latestBackendUrlRef = useRef(backendUrl);
+  latestBackendUrlRef.current = backendUrl;
 
   // Weekly Reflection state
   const [reflection, setReflection] = useState<WeeklyReflectionResponse | null>(null);
@@ -204,40 +212,72 @@ export function AiAssistantScreen(): React.JSX.Element {
     }
   };
 
-  const loadSyllabusPool = async () => {
-    if (!aiOnline || isLoadingSyllabus) {
-      return;
+  const loadSyllabusPool = async (): Promise<SyllabusItem[] | null> => {
+    if (!aiOnline) {
+      return null;
     }
+    const targetUrl = backendUrl;
+    if (syllabusInFlightRef.current && syllabusInFlightRef.current.url === targetUrl) {
+      return syllabusInFlightRef.current.promise;
+    }
+
+    const seq = (syllabusLoadSeqRef.current += 1);
     setErrorBanner(null);
     setIsLoadingSyllabus(true);
-    try {
-      const data = await fetchSyllabus(backendUrl);
-      if (!mountedRef.current) {
-        return;
+
+    const task = (async (): Promise<SyllabusItem[] | null> => {
+      try {
+        const data = await fetchSyllabus(targetUrl);
+        if (
+          !mountedRef.current ||
+          seq !== syllabusLoadSeqRef.current ||
+          latestBackendUrlRef.current !== targetUrl
+        ) {
+          return null;
+        }
+        setDocuments(data.documents);
+        setSyllabusItems(data.items);
+        hasLoadedSyllabusRef.current = true;
+        return data.items;
+      } catch (err: unknown) {
+        if (
+          mountedRef.current &&
+          seq === syllabusLoadSeqRef.current &&
+          latestBackendUrlRef.current === targetUrl
+        ) {
+          setErrorBanner(err instanceof Error ? err.message : '读取大纲任务池失败');
+        }
+        return null;
+      } finally {
+        if (syllabusInFlightRef.current?.seq === seq) {
+          syllabusInFlightRef.current = null;
+        }
+        if (mountedRef.current && seq === syllabusLoadSeqRef.current) {
+          setIsLoadingSyllabus(false);
+        }
       }
-      setDocuments(data.documents);
-      setSyllabusItems(data.items);
-      hasLoadedSyllabusRef.current = true;
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        setErrorBanner(err instanceof Error ? err.message : '读取大纲任务池失败');
-      }
-    } finally {
-      if (mountedRef.current) {
-        setIsLoadingSyllabus(false);
-      }
-    }
+    })();
+
+    syllabusInFlightRef.current = { seq, url: targetUrl, promise: task };
+    return task;
   };
 
   useEffect(() => {
+    syllabusLoadSeqRef.current += 1;
+    syllabusInFlightRef.current = null;
     hasLoadedSyllabusRef.current = false;
+    setDocuments([]);
+    setSyllabusItems([]);
+    setSelectedSyllabusIds([]);
+    setReflection(null);
+    setIsLoadingSyllabus(false);
   }, [backendUrl]);
 
   useEffect(() => {
-    if (aiOnline && subView === 'syllabus' && !hasLoadedSyllabusRef.current) {
+    if (aiOnline && !hasLoadedSyllabusRef.current) {
       void loadSyllabusPool();
     }
-  }, [aiOnline, subView]);
+  }, [aiOnline, backendUrl]);
 
   const handleSendPrompt = async () => {
     const trimmed = promptInput.trim();
@@ -245,6 +285,7 @@ export function AiAssistantScreen(): React.JSX.Element {
       return;
     }
 
+    const targetUrl = backendUrl;
     setErrorBanner(null);
     setNoticeBanner(null);
     setIsStreaming(true);
@@ -263,20 +304,35 @@ export function AiAssistantScreen(): React.JSX.Element {
 
     try {
       if (chatMode === 'generate') {
+        let activeSyllabusItems = syllabusItems;
+        if (!hasLoadedSyllabusRef.current) {
+          const loaded = await loadSyllabusPool();
+          if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
+            return;
+          }
+          if (loaded !== null) {
+            activeSyllabusItems = loaded;
+          }
+        }
+
+        const selectedIdSet = new Set(selectedSyllabusIds);
+        const currentSelected = activeSyllabusItems.filter((item) =>
+          selectedIdSet.has(item.id),
+        );
         const itemsToUse =
-          selectedSyllabusItems.length > 0
-            ? selectedSyllabusItems
-            : syllabusItems.filter((item) => item.status === 'pending');
+          currentSelected.length > 0
+            ? currentSelected
+            : activeSyllabusItems.filter((item) => item.status === 'pending');
 
         const proposal = await streamGenerateSchedule(
-          backendUrl,
+          targetUrl,
           {
             state: currentScheduleState,
             goal: trimmed,
             syllabusItems: itemsToUse,
           },
           (ev) => {
-            if (!mountedRef.current) {
+            if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
               return;
             }
             const line = describePlannerEvent(ev);
@@ -284,7 +340,7 @@ export function AiAssistantScreen(): React.JSX.Element {
           },
         );
 
-        if (!mountedRef.current) {
+        if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
           return;
         }
         msgSeqRef.current += 1;
@@ -302,14 +358,14 @@ export function AiAssistantScreen(): React.JSX.Element {
         ]);
       } else {
         const result = await streamChatEdit(
-          backendUrl,
+          targetUrl,
           {
             sessionId: sessionIdRef.current,
             message: trimmed,
             state: currentScheduleState,
           },
           (ev) => {
-            if (!mountedRef.current) {
+            if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
               return;
             }
             const line = describeChatEditEvent(ev);
@@ -319,7 +375,7 @@ export function AiAssistantScreen(): React.JSX.Element {
           },
         );
 
-        if (!mountedRef.current) {
+        if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
           return;
         }
         msgSeqRef.current += 1;
@@ -359,18 +415,19 @@ export function AiAssistantScreen(): React.JSX.Element {
       return;
     }
 
+    const targetUrl = backendUrl;
     setErrorBanner(null);
     setNoticeBanner(null);
     setIsUploadingSyllabus(true);
     try {
-      const uploaded = await uploadSyllabusText(backendUrl, {
+      const uploaded = await uploadSyllabusText(targetUrl, {
         filename: filenameInput.trim() || 'study_outline.md',
         content,
         subject: subjectInput.trim() || undefined,
         lessonMinutes: 50,
       });
 
-      if (!mountedRef.current) {
+      if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
         return;
       }
 
@@ -389,12 +446,11 @@ export function AiAssistantScreen(): React.JSX.Element {
         .map((item) => item.id);
       setSelectedSyllabusIds((prev) => Array.from(new Set([...prev, ...newPendingIds])));
       setOutlineContent('');
-      hasLoadedSyllabusRef.current = true;
       setNoticeBanner(
         `已拆解「${uploaded.document.filename}」为 ${uploaded.items.length} 个 50 分钟学习任务`,
       );
     } catch (err: unknown) {
-      if (mountedRef.current) {
+      if (mountedRef.current && latestBackendUrlRef.current === targetUrl) {
         setErrorBanner(err instanceof Error ? err.message : '上传并拆解大纲失败');
       }
     } finally {
@@ -408,20 +464,21 @@ export function AiAssistantScreen(): React.JSX.Element {
     if (!aiOnline || updatingItemId) {
       return;
     }
+    const targetUrl = backendUrl;
     const nextStatus: SyllabusItemStatus =
       item.status === 'completed' ? 'pending' : 'completed';
     setErrorBanner(null);
     setUpdatingItemId(item.id);
     try {
-      const updated = await updateSyllabusItemStatus(backendUrl, item.id, nextStatus);
-      if (!mountedRef.current) {
+      const updated = await updateSyllabusItemStatus(targetUrl, item.id, nextStatus);
+      if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
         return;
       }
       setSyllabusItems((prev) =>
         prev.map((row) => (row.id === updated.id ? updated : row)),
       );
     } catch (err: unknown) {
-      if (mountedRef.current) {
+      if (mountedRef.current && latestBackendUrlRef.current === targetUrl) {
         setErrorBanner(err instanceof Error ? err.message : '更新任务状态失败');
       }
     } finally {
@@ -441,20 +498,27 @@ export function AiAssistantScreen(): React.JSX.Element {
     if (!aiOnline || isLoadingReflection) {
       return;
     }
+    const targetUrl = backendUrl;
     setErrorBanner(null);
     setNoticeBanner(null);
     setIsLoadingReflection(true);
     try {
-      const res = await fetchWeeklyReflection(backendUrl, {
+      if (!hasLoadedSyllabusRef.current) {
+        await loadSyllabusPool();
+        if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
+          return;
+        }
+      }
+      const res = await fetchWeeklyReflection(targetUrl, {
         logs: recentLogs,
         state: currentScheduleState,
       });
-      if (!mountedRef.current) {
+      if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
         return;
       }
       setReflection(res);
     } catch (err: unknown) {
-      if (mountedRef.current) {
+      if (mountedRef.current && latestBackendUrlRef.current === targetUrl) {
         setErrorBanner(err instanceof Error ? err.message : '生成本周自律复盘失败');
       }
     } finally {

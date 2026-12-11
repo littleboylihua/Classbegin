@@ -923,4 +923,80 @@ describe('useAppStore AI integration (Review Focus #5a & #5b)', () => {
       ),
     ).toBe(false);
   });
+
+  it('ignores stale probeAiHealth() responses after setBackendUrl() or when superseded by a newer probe', async () => {
+    const fixedNow = new Date(2026, 11, 14, 6, 30, 0, 0);
+    const resolvers = new Map<string, Array<(value: { online: boolean; model: string | null }) => void>>();
+
+    const store = createAppStore({
+      scheduleRepo,
+      attendanceRepo,
+      syncBells: syncBellsMock,
+      probeHealth: (baseUrl: string) =>
+        new Promise((resolve) => {
+          const queue = resolvers.get(baseUrl) ?? [];
+          queue.push(resolve);
+          resolvers.set(baseUrl, queue);
+        }),
+      now: () => fixedNow,
+    });
+
+    await store.getState().bootstrap();
+    await store.getState().setBackendUrl('http://old-backend:8000');
+
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // Start slow probe for old URL
+    const oldProbePromise = store.getState().probeAiHealth();
+    await flush();
+
+    // Switch backendUrl while old probe is still in flight
+    await store.getState().setBackendUrl('http://new-backend:8000');
+    expect(store.getState().backendUrl).toBe('http://new-backend:8000');
+    expect(store.getState().aiOnline).toBe(false);
+    expect(store.getState().aiModel).toBeNull();
+
+    // Start another slow probe + a newer faster probe on the new URL
+    const slowNewProbePromise = store.getState().probeAiHealth();
+    await flush();
+    const fastNewProbePromise = store.getState().probeAiHealth();
+    await flush();
+
+    const newResolvers = resolvers.get('http://new-backend:8000') ?? [];
+    expect(newResolvers).toHaveLength(2);
+    // Resolve the newer probe first
+    newResolvers[1]({ online: true, model: 'new-fast-model' });
+    await fastNewProbePromise;
+
+    expect(store.getState().aiOnline).toBe(true);
+    expect(store.getState().aiModel).toBe('new-fast-model');
+
+    // Now resolve the older slow probe on new-backend as offline AND the stale old-backend probe as online
+    newResolvers[0]({ online: false, model: null });
+    await slowNewProbePromise;
+
+    const oldResolvers = resolvers.get('http://old-backend:8000') ?? [];
+    expect(oldResolvers).toHaveLength(1);
+    oldResolvers[0]({ online: true, model: 'stale-old-model' });
+    await oldProbePromise;
+
+    // Neither stale response may overwrite the latest probe result
+    expect(store.getState().backendUrl).toBe('http://new-backend:8000');
+    expect(store.getState().aiOnline).toBe(true);
+    expect(store.getState().aiModel).toBe('new-fast-model');
+
+    // Also verify switching URL clears state and a resolving old probe cannot set aiOnline=true
+    const inFlightBeforeSwitch = store.getState().probeAiHealth();
+    await flush();
+    await store.getState().setBackendUrl('http://third-backend:8000');
+    expect(store.getState().aiOnline).toBe(false);
+    expect(store.getState().aiModel).toBeNull();
+
+    const thirdPriorResolvers = resolvers.get('http://new-backend:8000') ?? [];
+    thirdPriorResolvers[2]({ online: true, model: 'ghost-model' });
+    await inFlightBeforeSwitch;
+
+    expect(store.getState().aiOnline).toBe(false);
+    expect(store.getState().aiModel).toBeNull();
+  });
 });

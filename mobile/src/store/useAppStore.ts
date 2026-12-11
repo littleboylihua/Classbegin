@@ -185,6 +185,8 @@ function createAppStoreInternal(
   resolveDeps: () => Promise<AppStoreDeps>,
   fallbackNow: () => Date,
 ): StoreApi<AppStore> {
+  let probeSeq = 0;
+
   const getClockNow = async (): Promise<{ deps: AppStoreDeps; currentNow: Date }> => {
     const deps = await resolveDeps();
     const currentNow = (deps.now ?? fallbackNow)();
@@ -286,6 +288,7 @@ function createAppStoreInternal(
           ? storedBackendUrl
           : DEFAULT_BACKEND_URL;
 
+      probeSeq += 1;
       await loadScheduleIntoState(deps.scheduleRepo, set, {
         initialized: true,
         mutedDateStr: normalizedMutedDate,
@@ -400,6 +403,7 @@ function createAppStoreInternal(
     },
 
     async setBackendUrl(url: string): Promise<void> {
+      probeSeq += 1;
       const prevUrl = get().backendUrl;
       set(
         prevUrl === url
@@ -415,11 +419,15 @@ function createAppStoreInternal(
     },
 
     async probeAiHealth(): Promise<boolean> {
+      const seq = (probeSeq += 1);
+      const targetUrl = get().backendUrl;
       try {
-        const targetUrl = get().backendUrl;
         const { deps } = await getClockNow();
         const probeFn = deps.probeHealth ?? ((url: string) => defaultProbeHealth(url));
         const status = await probeFn(targetUrl);
+        if (seq !== probeSeq || get().backendUrl !== targetUrl) {
+          return get().aiOnline;
+        }
         const online = Boolean(status?.online);
         const model =
           online && typeof status.model === 'string' && status.model.trim().length > 0
@@ -428,6 +436,9 @@ function createAppStoreInternal(
         set({ aiOnline: online, aiModel: model });
         return online;
       } catch {
+        if (seq !== probeSeq || get().backendUrl !== targetUrl) {
+          return get().aiOnline;
+        }
         set({ aiOnline: false, aiModel: null });
         return false;
       }
