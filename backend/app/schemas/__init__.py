@@ -1,0 +1,41 @@
+"""Pydantic data contracts for ClassBegin AI Engine."""
+
+from app.schemas.schedule import (
+    AttendanceLogDTO,
+    AttendanceStatus,
+    BellSoundId,
+    BlockType,
+    EditScope,
+    ScheduleDiffOp,
+    SchedulePlanProposal,
+    ScheduleStateDTO,
+    ScheduleTemplateDTO,
+    SectionGroup,
+    SyllabusItemDTO,
+    SyllabusItemStatus,
+    TimeBlockDTO,
+    UsageStats,
+    ValidationViolation,
+    ValidationViolationCode,
+    WeeklyAssignmentDTO,
+)
+
+__all__ = [
+    "AttendanceLogDTO",
+    "AttendanceStatus",
+    "BellSoundId",
+    "BlockType",
+    "EditScope",
+    "ScheduleDiffOp",
+    "SchedulePlanProposal",
+    "ScheduleStateDTO",
+    "ScheduleTemplateDTO",
+    "SectionGroup",
+    "SyllabusItemDTO",
+    "SyllabusItemStatus",
+    "TimeBlockDTO",
+    "UsageStats",
+    "ValidationViolation",
+    "ValidationViolationCode",
+    "WeeklyAssignmentDTO",
+]
