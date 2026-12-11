@@ -1,16 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { TimeBlock, WeeklyAssignment } from '../domain/types';
 import {
   formatMinuteOfDay,
@@ -57,6 +57,9 @@ export function TimetableScreen(): React.JSX.Element {
   const [taskInput, setTaskInput] = useState('');
   const [selectedColor, setSelectedColor] = useState<string>(COLOR_SWATCHES[0]);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [reassignTarget, setReassignTarget] = useState<WeeklyAssignment | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   const assignmentIndex = useMemo(() => {
@@ -98,6 +101,57 @@ export function TimetableScreen(): React.JSX.Element {
 
   const selectedDaySlots = classSlotsByDay[selectedDay] ?? [];
 
+  const { activeAssignmentsByDay, overflowAssignmentsByDay } = useMemo(() => {
+    const validByDay: Record<number, Set<number>> = {};
+    const activeMap: Record<number, WeeklyAssignment[]> = {};
+    const overflowMap: Record<number, WeeklyAssignment[]> = {};
+
+    for (const day of DAYS) {
+      const slotSet = new Set<number>();
+      for (const slot of classSlotsByDay[day] ?? []) {
+        if (slot.slotIndex !== null) {
+          slotSet.add(slot.slotIndex);
+        }
+      }
+      validByDay[day] = slotSet;
+      activeMap[day] = [];
+      overflowMap[day] = [];
+    }
+
+    for (const item of assignments) {
+      const day = item.dayOfWeek;
+      if (!validByDay[day]) {
+        continue;
+      }
+      if (validByDay[day].has(item.slotIndex)) {
+        activeMap[day].push(item);
+      } else {
+        overflowMap[day].push(item);
+      }
+    }
+
+    for (const day of DAYS) {
+      activeMap[day].sort((a, b) => a.slotIndex - b.slotIndex);
+      overflowMap[day].sort((a, b) => a.slotIndex - b.slotIndex);
+    }
+
+    return {
+      activeAssignmentsByDay: activeMap,
+      overflowAssignmentsByDay: overflowMap,
+    };
+  }, [assignments, classSlotsByDay]);
+
+  const activeAssignmentsForDay = activeAssignmentsByDay[selectedDay] ?? [];
+  const overflowAssignmentsForDay = overflowAssignmentsByDay[selectedDay] ?? [];
+
+  const openSlotsForSelectedDay = useMemo(
+    () =>
+      selectedDaySlots.filter(
+        (b) => b.slotIndex !== null && !assignmentIndex.has(`${selectedDay}:${b.slotIndex}`),
+      ),
+    [selectedDaySlots, assignmentIndex, selectedDay],
+  );
+
   const openSlotEditor = (dayOfWeek: number, block: TimeBlock) => {
     if (block.slotIndex === null) {
       return;
@@ -107,6 +161,7 @@ export function TimetableScreen(): React.JSX.Element {
     setTaskInput(existing?.taskDetail ?? '');
     setSelectedColor(existing?.colorHex ?? COLOR_SWATCHES[0]);
     setValidationError(null);
+    setModalError(null);
     setEditorTarget({
       dayOfWeek,
       slotIndex: block.slotIndex,
@@ -126,6 +181,8 @@ export function TimetableScreen(): React.JSX.Element {
       return;
     }
 
+    setModalError(null);
+    setErrorBanner(null);
     setIsSaving(true);
     try {
       const trimmedTask = taskInput.trim();
@@ -141,6 +198,9 @@ export function TimetableScreen(): React.JSX.Element {
         colorHex: selectedColor,
       });
       setEditorTarget(null);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setModalError(`保存课程失败，请重试（${detail}）`);
     } finally {
       setIsSaving(false);
     }
@@ -150,17 +210,66 @@ export function TimetableScreen(): React.JSX.Element {
     if (!editorTarget || !editorTarget.existing || isSaving) {
       return;
     }
+    setModalError(null);
+    setErrorBanner(null);
     setIsSaving(true);
     try {
       await deleteCourse(editorTarget.dayOfWeek, editorTarget.slotIndex);
       setEditorTarget(null);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setModalError(`清空课程失败，请重试（${detail}）`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteOverflow = async (overflow: WeeklyAssignment) => {
+    if (isSaving) {
+      return;
+    }
+    setErrorBanner(null);
+    setIsSaving(true);
+    try {
+      await deleteCourse(overflow.dayOfWeek, overflow.slotIndex);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setErrorBanner(`删除暂存课程失败，请重试（${detail}）`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleReassignOverflow = async (overflow: WeeklyAssignment, targetSlotIndex: number) => {
+    if (isSaving) {
+      return;
+    }
+    setErrorBanner(null);
+    setIsSaving(true);
+    try {
+      await upsertCourse({
+        id: `asg_d${overflow.dayOfWeek}_s${targetSlotIndex}_${Date.now()}`,
+        dayOfWeek: overflow.dayOfWeek,
+        slotIndex: targetSlotIndex,
+        subject: overflow.subject,
+        taskDetail: overflow.taskDetail,
+        syllabusItemId: overflow.syllabusItemId,
+        sourceRef: overflow.sourceRef,
+        colorHex: overflow.colorHex,
+      });
+      await deleteCourse(overflow.dayOfWeek, overflow.slotIndex);
+      setReassignTarget(null);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setErrorBanner(`移入空节次失败，请重试（${detail}）`);
+      setReassignTarget(null);
     } finally {
       setIsSaving(false);
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={styles.safeArea}>
       <View style={styles.header}>
         <View>
           <Text style={styles.pageTitle}>周课表</Text>
@@ -185,6 +294,15 @@ export function TimetableScreen(): React.JSX.Element {
           </Pressable>
         </View>
       </View>
+
+      {errorBanner ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorBannerText}>{errorBanner}</Text>
+          <Pressable style={styles.errorDismissBtn} onPress={() => setErrorBanner(null)}>
+            <Text style={styles.errorDismissText}>关闭</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {overflowWarnings.length > 0 ? (
         <View style={styles.overflowBanner}>
@@ -213,7 +331,8 @@ export function TimetableScreen(): React.JSX.Element {
           >
             {DAYS.map((day) => {
               const active = selectedDay === day;
-              const dayCount = assignments.filter((a) => a.dayOfWeek === day).length;
+              const activeCount = (activeAssignmentsByDay[day] ?? []).length;
+              const overflowCount = (overflowAssignmentsByDay[day] ?? []).length;
               return (
                 <Pressable
                   key={day}
@@ -224,8 +343,13 @@ export function TimetableScreen(): React.JSX.Element {
                     {WEEKDAY_NAMES[day]}
                   </Text>
                   <Text style={[styles.dayTabCount, active && styles.dayTabCountActive]}>
-                    {dayCount}课
+                    {activeCount}课
                   </Text>
+                  {overflowCount > 0 ? (
+                    <View style={styles.dayOverflowBadge}>
+                      <Text style={styles.dayOverflowBadgeText}>+{overflowCount}溢出</Text>
+                    </View>
+                  ) : null}
                 </Pressable>
               );
             })}
@@ -234,7 +358,11 @@ export function TimetableScreen(): React.JSX.Element {
           <View style={styles.templateInfoBar}>
             <Text style={styles.templateInfoText}>
               {WEEKDAY_NAMES[selectedDay]}作息模板：{selectedDayTemplate?.name ?? '未绑定'}（共{' '}
-              {selectedDaySlots.length} 节）
+              {selectedDaySlots.length} 节 · 已排 {activeAssignmentsForDay.length} 课
+              {overflowAssignmentsForDay.length > 0
+                ? ` · 暂存溢出 ${overflowAssignmentsForDay.length} 节`
+                : ''}
+              ）
             </Text>
           </View>
 
@@ -288,6 +416,57 @@ export function TimetableScreen(): React.JSX.Element {
                 </Pressable>
               );
             })}
+
+            {overflowAssignmentsForDay.length > 0 ? (
+              <View style={styles.overflowListCard}>
+                <View style={styles.overflowListHeader}>
+                  <Text style={styles.overflowListTitle}>暂存溢出列表</Text>
+                  <Text style={styles.overflowListSubtitle}>
+                    以下课程原节次已超出当日课时数（本地已保留），可移入空节次或删除暂存
+                  </Text>
+                </View>
+
+                {overflowAssignmentsForDay.map((item) => (
+                  <View key={item.id} style={styles.overflowItemRow}>
+                    <View
+                      style={[styles.overflowItemAccent, { backgroundColor: item.colorHex }]}
+                    />
+                    <View style={styles.overflowItemInfo}>
+                      <Text style={styles.overflowItemSlot}>原第{item.slotIndex}节</Text>
+                      <Text style={styles.overflowItemSubject}>{item.subject}</Text>
+                      {item.taskDetail ? (
+                        <Text style={styles.overflowItemTask} numberOfLines={2}>
+                          {item.taskDetail}
+                        </Text>
+                      ) : null}
+                      {item.sourceRef ? (
+                        <Text style={styles.overflowItemRef} numberOfLines={1}>
+                          出处：{item.sourceRef}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <View style={styles.overflowItemActions}>
+                      {openSlotsForSelectedDay.length > 0 ? (
+                        <Pressable
+                          style={styles.reassignBtn}
+                          onPress={() => setReassignTarget(item)}
+                          disabled={isSaving}
+                        >
+                          <Text style={styles.reassignBtnText}>移入空节次</Text>
+                        </Pressable>
+                      ) : null}
+                      <Pressable
+                        style={styles.overflowDeleteBtn}
+                        onPress={() => void handleDeleteOverflow(item)}
+                        disabled={isSaving}
+                      >
+                        <Text style={styles.overflowDeleteBtnText}>删除暂存</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : null}
           </ScrollView>
         </View>
       ) : (
@@ -395,104 +574,189 @@ export function TimetableScreen(): React.JSX.Element {
         visible={editorTarget !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setEditorTarget(null)}
+        onRequestClose={() => {
+          setModalError(null);
+          setEditorTarget(null);
+        }}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>
-              {editorTarget
-                ? `${WEEKDAY_NAMES[editorTarget.dayOfWeek]} · ${editorTarget.blockTitle}`
-                : '编辑课程'}
-            </Text>
-            {editorTarget ? (
-              <Text style={styles.modalSubtitle}>时段：{editorTarget.timeRange}</Text>
-            ) : null}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalBackdrop}
+        >
+          <ScrollView
+            contentContainerStyle={styles.modalScrollCenter}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>
+                {editorTarget
+                  ? `${WEEKDAY_NAMES[editorTarget.dayOfWeek]} · ${editorTarget.blockTitle}`
+                  : '编辑课程'}
+              </Text>
+              {editorTarget ? (
+                <Text style={styles.modalSubtitle}>时段：{editorTarget.timeRange}</Text>
+              ) : null}
 
-            {editorTarget?.existing?.sourceRef ? (
-              <View style={styles.modalSourceRefBox}>
-                <Text style={styles.modalSourceRefLabel}>
-                  章节出处（离线只读）：{editorTarget.existing.sourceRef}
-                </Text>
+              {editorTarget?.existing?.sourceRef ? (
+                <View style={styles.modalSourceRefBox}>
+                  <Text style={styles.modalSourceRefLabel}>
+                    章节出处（离线只读）：{editorTarget.existing.sourceRef}
+                  </Text>
+                </View>
+              ) : null}
+
+              <Text style={styles.inputLabel}>科目名称 *</Text>
+              <TextInput
+                style={styles.textInput}
+                value={subjectInput}
+                onChangeText={(text) => {
+                  setSubjectInput(text);
+                  if (validationError) {
+                    setValidationError(null);
+                  }
+                }}
+                placeholder="例如：高等数学 / 英语阅读"
+                placeholderTextColor="#94A3B8"
+              />
+              {validationError ? <Text style={styles.errorText}>{validationError}</Text> : null}
+
+              <Text style={styles.inputLabel}>本节任务 / 章节目标</Text>
+              <TextInput
+                style={[styles.textInput, styles.multilineInput]}
+                value={taskInput}
+                onChangeText={setTaskInput}
+                placeholder="例如：完成第2章导数习题 1~15"
+                placeholderTextColor="#94A3B8"
+                multiline
+              />
+
+              <Text style={styles.inputLabel}>课程颜色标签</Text>
+              <View style={styles.swatchRow}>
+                {COLOR_SWATCHES.map((hex) => {
+                  const selected = selectedColor === hex;
+                  return (
+                    <Pressable
+                      key={hex}
+                      style={[
+                        styles.swatchCircle,
+                        { backgroundColor: hex },
+                        selected && styles.swatchCircleSelected,
+                      ]}
+                      onPress={() => setSelectedColor(hex)}
+                    >
+                      {selected ? <Text style={styles.swatchCheck}>✓</Text> : null}
+                    </Pressable>
+                  );
+                })}
               </View>
-            ) : null}
 
-            <Text style={styles.inputLabel}>科目名称 *</Text>
-            <TextInput
-              style={styles.textInput}
-              value={subjectInput}
-              onChangeText={(text) => {
-                setSubjectInput(text);
-                if (validationError) {
-                  setValidationError(null);
-                }
-              }}
-              placeholder="例如：高等数学 / 英语阅读"
-              placeholderTextColor="#94A3B8"
-            />
-            {validationError ? <Text style={styles.errorText}>{validationError}</Text> : null}
-
-            <Text style={styles.inputLabel}>本节任务 / 章节目标</Text>
-            <TextInput
-              style={[styles.textInput, styles.multilineInput]}
-              value={taskInput}
-              onChangeText={setTaskInput}
-              placeholder="例如：完成第2章导数习题 1~15"
-              placeholderTextColor="#94A3B8"
-              multiline
-            />
-
-            <Text style={styles.inputLabel}>课程颜色标签</Text>
-            <View style={styles.swatchRow}>
-              {COLOR_SWATCHES.map((hex) => {
-                const selected = selectedColor === hex;
-                return (
-                  <Pressable
-                    key={hex}
-                    style={[
-                      styles.swatchCircle,
-                      { backgroundColor: hex },
-                      selected && styles.swatchCircleSelected,
-                    ]}
-                    onPress={() => setSelectedColor(hex)}
-                  >
-                    {selected ? <Text style={styles.swatchCheck}>✓</Text> : null}
+              {modalError ? (
+                <View style={styles.modalErrorBanner}>
+                  <Text style={styles.errorBannerText}>{modalError}</Text>
+                  <Pressable style={styles.errorDismissBtn} onPress={() => setModalError(null)}>
+                    <Text style={styles.errorDismissText}>关闭</Text>
                   </Pressable>
-                );
-              })}
+                </View>
+              ) : null}
+
+              <View style={styles.modalActions}>
+                {editorTarget?.existing ? (
+                  <Pressable
+                    style={styles.deleteBtn}
+                    onPress={() => void handleDeleteCourse()}
+                    disabled={isSaving}
+                  >
+                    <Text style={styles.deleteBtnText}>清空此节</Text>
+                  </Pressable>
+                ) : (
+                  <View />
+                )}
+
+                <View style={styles.modalRightBtns}>
+                  <Pressable
+                    style={styles.cancelBtn}
+                    onPress={() => {
+                      setModalError(null);
+                      setEditorTarget(null);
+                    }}
+                    disabled={isSaving}
+                  >
+                    <Text style={styles.cancelBtnText}>取消</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.saveBtn}
+                    onPress={() => void handleSaveCourse()}
+                    disabled={isSaving}
+                  >
+                    <Text style={styles.saveBtnText}>{isSaving ? '保存中…' : '保存'}</Text>
+                  </Pressable>
+                </View>
+              </View>
             </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </Modal>
 
-            <View style={styles.modalActions}>
-              {editorTarget?.existing ? (
-                <Pressable
-                  style={styles.deleteBtn}
-                  onPress={() => void handleDeleteCourse()}
-                  disabled={isSaving}
-                >
-                  <Text style={styles.deleteBtnText}>清空此节</Text>
-                </Pressable>
-              ) : (
+      {/* Overflow slot reassignment modal */}
+      <Modal
+        visible={reassignTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setReassignTarget(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalBackdrop}
+        >
+          <ScrollView
+            contentContainerStyle={styles.modalScrollCenter}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>移入空节次</Text>
+              {reassignTarget ? (
+                <Text style={styles.modalSubtitle}>
+                  将「{WEEKDAY_NAMES[reassignTarget.dayOfWeek]} · 原第{reassignTarget.slotIndex}节{' '}
+                  {reassignTarget.subject}」移入以下空闲课时槽：
+                </Text>
+              ) : null}
+
+              <View style={styles.reassignSlotsList}>
+                {openSlotsForSelectedDay.map((slot) => {
+                  const targetSlotIndex = slot.slotIndex ?? 0;
+                  return (
+                    <Pressable
+                      key={slot.id}
+                      style={styles.reassignSlotOption}
+                      onPress={() => {
+                        if (reassignTarget) {
+                          void handleReassignOverflow(reassignTarget, targetSlotIndex);
+                        }
+                      }}
+                      disabled={isSaving}
+                    >
+                      <Text style={styles.reassignSlotOptionTitle}>{slot.title}</Text>
+                      <Text style={styles.reassignSlotOptionTime}>
+                        {formatMinuteOfDay(slot.startMin)} - {formatMinuteOfDay(slot.endMin)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.modalActions}>
                 <View />
-              )}
-
-              <View style={styles.modalRightBtns}>
                 <Pressable
                   style={styles.cancelBtn}
-                  onPress={() => setEditorTarget(null)}
+                  onPress={() => setReassignTarget(null)}
                   disabled={isSaving}
                 >
                   <Text style={styles.cancelBtnText}>取消</Text>
                 </Pressable>
-                <Pressable
-                  style={styles.saveBtn}
-                  onPress={() => void handleSaveCourse()}
-                  disabled={isSaving}
-                >
-                  <Text style={styles.saveBtnText}>{isSaving ? '保存中…' : '保存'}</Text>
-                </Pressable>
               </View>
             </View>
-          </View>
-        </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -502,7 +766,6 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#F5F6F2',
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0,
   },
   header: {
     paddingHorizontal: 16,
@@ -585,7 +848,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   dayTabsScroll: {
-    maxHeight: 62,
+    maxHeight: 80,
   },
   dayTabsRow: {
     paddingHorizontal: 16,
@@ -621,6 +884,18 @@ const styles = StyleSheet.create({
   },
   dayTabCountActive: {
     color: '#A7F3D0',
+  },
+  dayOverflowBadge: {
+    marginTop: 2,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  dayOverflowBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#92400E',
   },
   templateInfoBar: {
     paddingHorizontal: 16,
@@ -812,6 +1087,169 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
     padding: 20,
+  },
+  modalScrollCenter: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  errorBanner: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#EF4444',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  modalErrorBanner: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#EF4444',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    color: '#991B1B',
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  errorDismissBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  errorDismissText: {
+    color: '#991B1B',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  overflowListCard: {
+    marginTop: 6,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: 14,
+    padding: 14,
+    gap: 10,
+  },
+  overflowListHeader: {
+    gap: 3,
+  },
+  overflowListTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#92400E',
+  },
+  overflowListSubtitle: {
+    fontSize: 12,
+    color: '#B45309',
+    lineHeight: 17,
+  },
+  overflowItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    overflow: 'hidden',
+    paddingRight: 10,
+    gap: 10,
+  },
+  overflowItemAccent: {
+    width: 5,
+    alignSelf: 'stretch',
+  },
+  overflowItemInfo: {
+    flex: 1,
+    paddingVertical: 10,
+    gap: 2,
+  },
+  overflowItemSlot: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  overflowItemSubject: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  overflowItemTask: {
+    fontSize: 12,
+    color: '#475569',
+  },
+  overflowItemRef: {
+    fontSize: 11,
+    color: '#4338CA',
+  },
+  overflowItemActions: {
+    gap: 6,
+    paddingVertical: 8,
+  },
+  reassignBtn: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#0F766E',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  reassignBtnText: {
+    color: '#0F766E',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  overflowDeleteBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  overflowDeleteBtnText: {
+    color: '#991B1B',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  reassignSlotsList: {
+    gap: 8,
+    marginTop: 4,
+  },
+  reassignSlotOption: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  reassignSlotOptionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F766E',
+  },
+  reassignSlotOptionTime: {
+    fontSize: 12,
+    color: '#475569',
+    fontVariant: ['tabular-nums'],
   },
   modalCard: {
     backgroundColor: '#FFFFFF',

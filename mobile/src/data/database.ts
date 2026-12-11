@@ -83,6 +83,11 @@ CREATE TABLE IF NOT EXISTS schedule_snapshots (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS app_preferences (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_time_blocks_template_sort
   ON time_blocks(template_id, sort_order);
 
@@ -94,7 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_schedule_snapshots_created
 `;
 
 /**
- * Enables foreign key enforcement and creates all 6 Spec Section 7.1 tables idempotently.
+ * Enables foreign key enforcement and creates all local SQLite schema tables idempotently.
  */
 export async function initDatabase(db: SqliteLike): Promise<void> {
   await db.execAsync('PRAGMA foreign_keys = ON;');

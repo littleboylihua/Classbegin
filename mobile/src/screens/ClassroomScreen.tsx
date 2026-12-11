@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { resolveCurrentTimelineState } from '../domain/scheduleEngine';
 import { AttendanceLog, AttendanceStatus, TimeBlock, WeeklyAssignment } from '../domain/types';
 import {
@@ -85,6 +85,8 @@ export function ClassroomScreen(): React.JSX.Element {
   const [selectedStatus, setSelectedStatus] = useState<AttendanceStatus>('completed');
   const [noteInput, setNoteInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   useEffect(() => {
     const timerId = setInterval(() => {
@@ -201,6 +203,7 @@ export function ClassroomScreen(): React.JSX.Element {
 
     setSelectedStatus(status);
     setNoteInput(existing?.note ?? '');
+    setModalError(null);
     setModalTarget({
       slotIndex: block.slotIndex,
       title: block.title,
@@ -212,6 +215,7 @@ export function ClassroomScreen(): React.JSX.Element {
     if (!activeClassBlock || activeClassBlock.slotIndex === null || isSaving) {
       return;
     }
+    setErrorBanner(null);
     setIsSaving(true);
     try {
       const subject = timeline.currentAssignment?.subject ?? activeClassBlock.title;
@@ -224,6 +228,9 @@ export function ClassroomScreen(): React.JSX.Element {
         checkedInAt: now.getTime(),
         lateMinutes,
       });
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setErrorBanner(`签到失败，请重试（${detail}）`);
     } finally {
       setIsSaving(false);
     }
@@ -233,6 +240,7 @@ export function ClassroomScreen(): React.JSX.Element {
     if (!modalTarget || isSaving) {
       return;
     }
+    setModalError(null);
     setIsSaving(true);
     try {
       const trimmed = noteInput.trim();
@@ -245,6 +253,9 @@ export function ClassroomScreen(): React.JSX.Element {
         note: trimmed.length > 0 ? trimmed : null,
       });
       setModalTarget(null);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setModalError(`保存完成度记录失败，请重试（${detail}）`);
     } finally {
       setIsSaving(false);
     }
@@ -269,7 +280,7 @@ export function ClassroomScreen(): React.JSX.Element {
     }
   } else if (timeline.status === 'break' && timeline.nextBlock) {
     boardStatusLabel = '课间休息';
-    boardPrimaryTitle = '课间 10 分钟休整';
+    boardPrimaryTitle = '课间休整';
     boardSubtitle = timeline.nextAssignment
       ? `下节预告：${timeline.nextBlock.title} ${timeline.nextAssignment.subject}`
       : `下一时段：${timeline.nextBlock.title}`;
@@ -280,7 +291,7 @@ export function ClassroomScreen(): React.JSX.Element {
   }
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={styles.topRow}>
           <View>
@@ -296,6 +307,15 @@ export function ClassroomScreen(): React.JSX.Element {
             </View>
           ) : null}
         </View>
+
+        {errorBanner ? (
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorBannerText}>{errorBanner}</Text>
+            <Pressable style={styles.errorDismissBtn} onPress={() => setErrorBanner(null)}>
+              <Text style={styles.errorDismissText}>关闭</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {!initialized ? (
           <View style={styles.loadingCard}>
@@ -512,72 +532,92 @@ export function ClassroomScreen(): React.JSX.Element {
         animationType="fade"
         onRequestClose={() => setModalTarget(null)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>课后完成度记录</Text>
-            {modalTarget ? (
-              <Text style={styles.modalSubtitle}>
-                {modalTarget.title} · {modalTarget.subject}
-              </Text>
-            ) : null}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalBackdrop}
+        >
+          <ScrollView
+            contentContainerStyle={styles.modalScrollCenter}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>课后完成度记录</Text>
+              {modalTarget ? (
+                <Text style={styles.modalSubtitle}>
+                  {modalTarget.title} · {modalTarget.subject}
+                </Text>
+              ) : null}
 
-            <Text style={styles.inputLabel}>本节完成情况</Text>
-            <View style={styles.optionRow}>
-              {COMPLETION_OPTIONS.map((opt) => {
-                const active = selectedStatus === opt.status;
-                return (
-                  <Pressable
-                    key={opt.status}
-                    style={[
-                      styles.optionPill,
-                      active && {
-                        backgroundColor: opt.activeBg,
-                        borderColor: opt.activeBorder,
-                      },
-                    ]}
-                    onPress={() => setSelectedStatus(opt.status)}
-                  >
-                    <Text
+              <Text style={styles.inputLabel}>本节完成情况</Text>
+              <View style={styles.optionRow}>
+                {COMPLETION_OPTIONS.map((opt) => {
+                  const active = selectedStatus === opt.status;
+                  return (
+                    <Pressable
+                      key={opt.status}
                       style={[
-                        styles.optionPillText,
-                        active && { color: opt.activeText, fontWeight: '700' },
+                        styles.optionPill,
+                        active && {
+                          backgroundColor: opt.activeBg,
+                          borderColor: opt.activeBorder,
+                        },
                       ]}
+                      onPress={() => setSelectedStatus(opt.status)}
                     >
-                      {opt.label}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.optionPillText,
+                          active && { color: opt.activeText, fontWeight: '700' },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.inputLabel}>卡点 / 复盘备注（可选）</Text>
+              <TextInput
+                style={styles.noteInput}
+                value={noteInput}
+                onChangeText={setNoteInput}
+                placeholder="例如：第3题卡住，明天早读回顾"
+                placeholderTextColor="#94A3B8"
+                multiline
+              />
+
+              {modalError ? (
+                <View style={styles.errorBanner}>
+                  <Text style={styles.errorBannerText}>{modalError}</Text>
+                  <Pressable style={styles.errorDismissBtn} onPress={() => setModalError(null)}>
+                    <Text style={styles.errorDismissText}>关闭</Text>
                   </Pressable>
-                );
-              })}
-            </View>
+                </View>
+              ) : null}
 
-            <Text style={styles.inputLabel}>卡点 / 复盘备注（可选）</Text>
-            <TextInput
-              style={styles.noteInput}
-              value={noteInput}
-              onChangeText={setNoteInput}
-              placeholder="例如：第3题卡住，明天早读回顾"
-              placeholderTextColor="#94A3B8"
-              multiline
-            />
-
-            <View style={styles.modalFooter}>
-              <Pressable
-                style={styles.modalCancelBtn}
-                onPress={() => setModalTarget(null)}
-                disabled={isSaving}
-              >
-                <Text style={styles.modalCancelText}>取消</Text>
-              </Pressable>
-              <Pressable
-                style={styles.modalSaveBtn}
-                onPress={() => void handleSaveCompletion()}
-                disabled={isSaving}
-              >
-                <Text style={styles.modalSaveText}>{isSaving ? '保存中…' : '保存记录'}</Text>
-              </Pressable>
+              <View style={styles.modalFooter}>
+                <Pressable
+                  style={styles.modalCancelBtn}
+                  onPress={() => {
+                    setModalError(null);
+                    setModalTarget(null);
+                  }}
+                  disabled={isSaving}
+                >
+                  <Text style={styles.modalCancelText}>取消</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.modalSaveBtn}
+                  onPress={() => void handleSaveCompletion()}
+                  disabled={isSaving}
+                >
+                  <Text style={styles.modalSaveText}>{isSaving ? '保存中…' : '保存记录'}</Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
-        </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -587,7 +627,6 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#F5F6F2',
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0,
   },
   scrollContent: {
     padding: 16,
@@ -922,6 +961,40 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
     padding: 20,
+  },
+  modalScrollCenter: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  errorBanner: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#EF4444',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    color: '#991B1B',
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  errorDismissBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  errorDismissText: {
+    color: '#991B1B',
+    fontSize: 11,
+    fontWeight: '700',
   },
   modalCard: {
     backgroundColor: '#FFFFFF',

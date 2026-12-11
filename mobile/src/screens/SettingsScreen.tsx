@@ -102,20 +102,30 @@ export function SettingsScreen(): React.JSX.Element {
     }
   };
 
-  const handleSaveUrl = () => {
+  const handleSaveUrl = async () => {
     const trimmed = urlInput.trim();
     if (trimmed.length === 0) {
       setUrlFeedback('后端地址不能为空，已保留原配置。');
       return;
     }
-    setBackendUrl(trimmed);
-    setUrlFeedback(`已保存阶段二后端地址：${trimmed}`);
+    try {
+      await setBackendUrl(trimmed);
+      setUrlFeedback(`已保存阶段二后端地址：${trimmed}`);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setUrlFeedback(`保存后端地址失败（${detail}）`);
+    }
   };
 
-  const handleResetUrl = () => {
+  const handleResetUrl = async () => {
     setUrlInput(DEFAULT_BACKEND_URL);
-    setBackendUrl(DEFAULT_BACKEND_URL);
-    setUrlFeedback(`已恢复默认本地模拟地址：${DEFAULT_BACKEND_URL}`);
+    try {
+      await setBackendUrl(DEFAULT_BACKEND_URL);
+      setUrlFeedback(`已恢复默认本地模拟地址：${DEFAULT_BACKEND_URL}`);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '未知错误';
+      setUrlFeedback(`恢复默认地址失败（${detail}）`);
+    }
   };
 
   return (
@@ -228,10 +238,10 @@ export function SettingsScreen(): React.JSX.Element {
           />
 
           <View style={styles.urlBtnRow}>
-            <Pressable style={styles.resetUrlBtn} onPress={handleResetUrl}>
+            <Pressable style={styles.resetUrlBtn} onPress={() => void handleResetUrl()}>
               <Text style={styles.resetUrlBtnText}>恢复默认 (10.0.2.2)</Text>
             </Pressable>
-            <Pressable style={styles.saveUrlBtn} onPress={handleSaveUrl}>
+            <Pressable style={styles.saveUrlBtn} onPress={() => void handleSaveUrl()}>
               <Text style={styles.saveUrlBtnText}>保存地址</Text>
             </Pressable>
           </View>

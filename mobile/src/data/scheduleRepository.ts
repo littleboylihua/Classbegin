@@ -672,4 +672,25 @@ export class ScheduleRepository {
     }
     return snapshot;
   }
+
+  async getPreference(key: string): Promise<string | null> {
+    const row = await this.db.getFirstAsync<{ value: string | null }>(
+      'SELECT value FROM app_preferences WHERE key = ?',
+      [key],
+    );
+    return row?.value ?? null;
+  }
+
+  async setPreference(key: string, value: string | null): Promise<void> {
+    if (value === null) {
+      await this.db.runAsync('DELETE FROM app_preferences WHERE key = ?', [key]);
+      return;
+    }
+    await this.db.runAsync(
+      `INSERT INTO app_preferences (key, value)
+       VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [key, value],
+    );
+  }
 }

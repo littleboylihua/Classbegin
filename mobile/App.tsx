@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   Pressable,
@@ -9,7 +9,7 @@ import {
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Event as NotifeeEvent } from '@notifee/react-native';
 import { BellEvent, BellSoundId } from './src/domain/types';
 import { ClassroomScreen } from './src/screens/ClassroomScreen';
@@ -17,7 +17,7 @@ import { ScheduleEditorScreen } from './src/screens/ScheduleEditorScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { StatsScreen } from './src/screens/StatsScreen';
 import { TimetableScreen } from './src/screens/TimetableScreen';
-import { BELL_CHANNELS } from './src/services/bellScheduler';
+import { BELL_CHANNELS, cancelBellTrigger } from './src/services/bellScheduler';
 import { createExpoAudioPlayer, handleIncomingBell } from './src/services/foregroundBell';
 import { formatLocalDateStr, useAppStore } from './src/store/useAppStore';
 
@@ -41,6 +41,8 @@ const VALID_SOUNDS: ReadonlySet<BellSoundId> = new Set([
 interface NotifeeAppBridge {
   onForegroundEvent?: (observer: (event: NotifeeEvent) => void) => () => void;
   onBackgroundEvent?: (observer: (event: NotifeeEvent) => Promise<void>) => void;
+  cancelTriggerNotification?: (id: string) => Promise<void>;
+  cancelTriggerNotifications?: (ids?: string[]) => Promise<void>;
   cancelDisplayedNotification?: (id: string) => Promise<void>;
 }
 
@@ -143,12 +145,53 @@ function ScheduleAndStatsScreen(): React.JSX.Element {
   );
 }
 
-export default function App(): React.JSX.Element {
+function AppShell(): React.JSX.Element {
+  const insets = useSafeAreaInsets();
+  const initialized = useAppStore((s) => s.initialized);
+  const upcomingBells = useAppStore((s) => s.upcomingBells);
+  const usedInexactFallback = useAppStore((s) => s.usedInexactFallback);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const refreshBellQueue = useAppStore((s) => s.refreshBellQueue);
+
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [inexactBannerDismissed, setInexactBannerDismissed] = useState(false);
+  const [foregroundBellBanner, setForegroundBellBanner] = useState<BellEvent | null>(null);
+  const [appState, setAppState] = useState<string>(() => AppState.currentState ?? 'active');
+  const [timerNonce, setTimerNonce] = useState(0);
 
   const audioPlayer = useMemo(() => createExpoAudioPlayer(), []);
+  const prevAppStateRef = useRef<string>(AppState.currentState ?? 'active');
+  const foregroundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handledBellIdsRef = useRef<Set<string>>(new Set());
+
+  const markBellHandled = useCallback((id: string) => {
+    const handled = handledBellIdsRef.current;
+    handled.add(id);
+    if (handled.size > 200) {
+      const oldest = Array.from(handled).slice(0, handled.size - 100);
+      for (const oldId of oldest) {
+        handled.delete(oldId);
+      }
+    }
+  }, []);
+
+  const showBellBanner = useCallback((event: BellEvent) => {
+    setForegroundBellBanner(event);
+    if (bannerTimerRef.current) {
+      clearTimeout(bannerTimerRef.current);
+    }
+    bannerTimerRef.current = setTimeout(() => {
+      setForegroundBellBanner((curr) => (curr?.id === event.id ? null : curr));
+      bannerTimerRef.current = null;
+    }, 12_000);
+  }, []);
+
+  useEffect(() => {
+    if (!usedInexactFallback) {
+      setInexactBannerDismissed(false);
+    }
+  }, [usedInexactFallback]);
 
   useEffect(() => {
     let active = true;
@@ -162,10 +205,21 @@ export default function App(): React.JSX.Element {
     });
 
     const appStateSubscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && useAppStore.getState().initialized) {
-        void refreshBellQueue().catch(() => {
-          // Non-fatal in non-native environments without Notifee linkage.
-        });
+      const prevState = prevAppStateRef.current;
+      prevAppStateRef.current = nextState;
+      setAppState(nextState);
+
+      if (nextState !== 'active' && foregroundTimerRef.current) {
+        clearTimeout(foregroundTimerRef.current);
+        foregroundTimerRef.current = null;
+      }
+
+      if (useAppStore.getState().initialized) {
+        if (nextState === 'active' || prevState === 'active') {
+          void refreshBellQueue().catch(() => {
+            // Non-fatal in non-native environments without Notifee linkage.
+          });
+        }
       }
     });
 
@@ -182,33 +236,32 @@ export default function App(): React.JSX.Element {
           }
 
           const notification = event.detail.notification;
+          const id = notification.id ?? `fg_${Date.now()}`;
+          markBellHandled(id);
+
           const sound = resolveSoundFromNotification(
             notification.android?.sound,
             notification.android?.channelId,
           );
           const bellEvent: BellEvent = {
-            id: notification.id ?? `fg_${Date.now()}`,
+            id,
             dateStr: formatLocalDateStr(new Date()),
             triggerAtMs: Date.now(),
-            blockId: notification.id ?? 'foreground',
-            edge: notification.id?.endsWith(':end') ? 'end' : 'start',
+            blockId: id,
+            edge: id.endsWith(':end') ? 'end' : 'start',
             sound,
             title: notification.title ?? '校园铃声',
             body: notification.body ?? '',
           };
 
-          const currentAppState: 'active' | 'background' =
-            AppState.currentState === 'active' ? 'active' : 'background';
+          // Android already played the HIGH notification channel sound before DELIVERED fired;
+          // show the in-app banner and dismiss the tray item without calling audioPlayer.play again.
+          showBellBanner(bellEvent);
+          setTimerNonce((n) => n + 1);
 
-          void handleIncomingBell(bellEvent, currentAppState, audioPlayer, async (id) => {
-            try {
-              if (notifee.cancelDisplayedNotification) {
-                await notifee.cancelDisplayedNotification(id);
-              }
-            } catch {
-              // Ignore cancel errors if notification already dismissed.
-            }
-          }).catch(() => undefined);
+          if (notifee.cancelDisplayedNotification) {
+            void notifee.cancelDisplayedNotification(id).catch(() => undefined);
+          }
         });
       }
     } catch {
@@ -218,20 +271,138 @@ export default function App(): React.JSX.Element {
     return () => {
       active = false;
       appStateSubscription.remove();
+      if (foregroundTimerRef.current) {
+        clearTimeout(foregroundTimerRef.current);
+        foregroundTimerRef.current = null;
+      }
+      if (bannerTimerRef.current) {
+        clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = null;
+      }
       if (unsubscribeForeground) {
         unsubscribeForeground();
       }
     };
-  }, [audioPlayer, bootstrap, refreshBellQueue]);
+  }, [bootstrap, markBellHandled, refreshBellQueue, showBellBanner]);
+
+  useEffect(() => {
+    if (foregroundTimerRef.current) {
+      clearTimeout(foregroundTimerRef.current);
+      foregroundTimerRef.current = null;
+    }
+
+    if (!initialized || appState !== 'active') {
+      return;
+    }
+
+    const nowMs = Date.now();
+    const nextEvent = upcomingBells.find(
+      (ev) => !handledBellIdsRef.current.has(ev.id) && ev.triggerAtMs > nowMs - 2000,
+    );
+    if (!nextEvent) {
+      return;
+    }
+
+    const rawDelayMs = nextEvent.triggerAtMs - nowMs;
+    if (rawDelayMs > 60_000) {
+      foregroundTimerRef.current = setTimeout(() => {
+        foregroundTimerRef.current = null;
+        setTimerNonce((n) => n + 1);
+      }, 60_000);
+      return;
+    }
+
+    foregroundTimerRef.current = setTimeout(() => {
+      foregroundTimerRef.current = null;
+      if (AppState.currentState !== 'active' || handledBellIdsRef.current.has(nextEvent.id)) {
+        setTimerNonce((n) => n + 1);
+        return;
+      }
+
+      markBellHandled(nextEvent.id);
+      showBellBanner(nextEvent);
+      setTimerNonce((n) => n + 1);
+
+      const notifee = getNotifeeBridge()?.notifee;
+      void (async () => {
+        try {
+          if (notifee?.cancelTriggerNotification || notifee?.cancelTriggerNotifications) {
+            await cancelBellTrigger(nextEvent.id, {
+              cancelTriggerNotification: notifee.cancelTriggerNotification,
+              cancelTriggerNotifications:
+                notifee.cancelTriggerNotifications ?? (async () => undefined),
+              cancelDisplayedNotification: notifee.cancelDisplayedNotification,
+            });
+          }
+        } catch {
+          // Ignore trigger cancel errors outside native Notifee environments.
+        }
+
+        try {
+          await handleIncomingBell(nextEvent, 'active', audioPlayer, async (id) => {
+            try {
+              if (notifee?.cancelDisplayedNotification) {
+                await notifee.cancelDisplayedNotification(id);
+              }
+            } catch {
+              // Ignore cancel errors if notification already dismissed.
+            }
+          });
+        } catch {
+          // Ignore audio errors in environments without audio hardware.
+        }
+      })();
+    }, Math.max(0, rawDelayMs));
+
+    return () => {
+      if (foregroundTimerRef.current) {
+        clearTimeout(foregroundTimerRef.current);
+        foregroundTimerRef.current = null;
+      }
+    };
+  }, [
+    appState,
+    audioPlayer,
+    initialized,
+    markBellHandled,
+    showBellBanner,
+    timerNonce,
+    upcomingBells,
+  ]);
+
+  const showInexactNotice = usedInexactFallback && !inexactBannerDismissed;
 
   return (
-    <SafeAreaProvider>
+    <>
       <StatusBar style="dark" />
       {bootstrapError ? (
-        <View style={styles.errorToast}>
+        <View style={[styles.errorToast, { paddingTop: insets.top + 8 }]}>
           <Text style={styles.errorToastText}>本地存储初始化异常：{bootstrapError}</Text>
+          <Pressable style={styles.toastDismissBtn} onPress={() => setBootstrapError(null)}>
+            <Text style={styles.toastDismissText}>关闭</Text>
+          </Pressable>
         </View>
       ) : null}
+
+      {showInexactNotice ? (
+        <View
+          style={[
+            styles.inexactToast,
+            { paddingTop: bootstrapError ? 8 : insets.top + 8 },
+          ]}
+        >
+          <Text style={styles.inexactToastText}>
+            未授予精确闹钟权限，当前使用系统省电闹钟兜底（可能略有延迟），请在「设置」中开启精确闹钟。
+          </Text>
+          <Pressable
+            style={styles.inexactDismissBtn}
+            onPress={() => setInexactBannerDismissed(true)}
+          >
+            <Text style={styles.inexactDismissText}>知道了</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       <NavigationContainer>
         <Tab.Navigator
           screenOptions={{
@@ -276,6 +447,31 @@ export default function App(): React.JSX.Element {
           />
         </Tab.Navigator>
       </NavigationContainer>
+
+      {foregroundBellBanner ? (
+        <View style={[styles.bellBannerOverlay, { top: insets.top + 8 }]}>
+          <View style={styles.bellBannerTextWrap}>
+            <Text style={styles.bellBannerTitle}>🔔 {foregroundBellBanner.title}</Text>
+            {foregroundBellBanner.body ? (
+              <Text style={styles.bellBannerBody}>{foregroundBellBanner.body}</Text>
+            ) : null}
+          </View>
+          <Pressable
+            style={styles.bellBannerBtn}
+            onPress={() => setForegroundBellBanner(null)}
+          >
+            <Text style={styles.bellBannerBtnText}>知道了</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+export default function App(): React.JSX.Element {
+  return (
+    <SafeAreaProvider>
+      <AppShell />
     </SafeAreaProvider>
   );
 }
@@ -341,13 +537,103 @@ const styles = StyleSheet.create({
   errorToast: {
     backgroundColor: '#FEF2F2',
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingBottom: 8,
     borderBottomWidth: 1,
     borderBottomColor: '#FECACA',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
   },
   errorToastText: {
+    flex: 1,
     color: '#991B1B',
     fontSize: 12,
     fontWeight: '600',
+  },
+  toastDismissBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  toastDismissText: {
+    color: '#991B1B',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  inexactToast: {
+    backgroundColor: '#FFFBEB',
+    paddingHorizontal: 14,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#FDE68A',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  inexactToastText: {
+    flex: 1,
+    color: '#92400E',
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  inexactDismissBtn: {
+    backgroundColor: '#F59E0B',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  inexactDismissText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bellBannerOverlay: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    zIndex: 100,
+    backgroundColor: '#14332B',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#4ADE80',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  bellBannerTextWrap: {
+    flex: 1,
+    gap: 2,
+  },
+  bellBannerTitle: {
+    color: '#F8FAFC',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  bellBannerBody: {
+    color: '#A7F3D0',
+    fontSize: 12,
+  },
+  bellBannerBtn: {
+    backgroundColor: '#16A34A',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  bellBannerBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

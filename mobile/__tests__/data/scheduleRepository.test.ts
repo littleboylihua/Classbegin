@@ -149,7 +149,7 @@ describe('SQLite Repositories (ScheduleRepository & AttendanceRepository)', () =
     db.close();
   });
 
-  it('Test 1 (seedIfEmpty): initializes all 6 Spec Section 7.1 tables, enables foreign keys, and seeds idempotently', async () => {
+  it('Test 1 (seedIfEmpty): initializes all 7 tables (6 Spec Section 7.1 + app_preferences), enables foreign keys, and seeds idempotently', async () => {
     const fkRow = await db.getFirstAsync<{ foreign_keys: number }>('PRAGMA foreign_keys');
     expect(fkRow?.foreign_keys).toBe(1);
 
@@ -157,6 +157,7 @@ describe('SQLite Repositories (ScheduleRepository & AttendanceRepository)', () =
       "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC",
     );
     expect(tables.map((t) => t.name)).toEqual([
+      'app_preferences',
       'attendance_logs',
       'schedule_snapshots',
       'schedule_templates',
@@ -164,6 +165,14 @@ describe('SQLite Repositories (ScheduleRepository & AttendanceRepository)', () =
       'weekday_template_map',
       'weekly_assignments',
     ]);
+
+    expect(await scheduleRepo.getPreference('missing_key')).toBeNull();
+    await scheduleRepo.setPreference('backend_url', 'http://192.168.1.99:8000');
+    expect(await scheduleRepo.getPreference('backend_url')).toBe('http://192.168.1.99:8000');
+    await scheduleRepo.setPreference('backend_url', 'http://192.168.1.100:8000');
+    expect(await scheduleRepo.getPreference('backend_url')).toBe('http://192.168.1.100:8000');
+    await scheduleRepo.setPreference('backend_url', null);
+    expect(await scheduleRepo.getPreference('backend_url')).toBeNull();
 
     const firstSeed = await scheduleRepo.seedIfEmpty(1700000000000);
     expect(firstSeed).toBe(true);

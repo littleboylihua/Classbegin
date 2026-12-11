@@ -3,9 +3,11 @@ import { initDatabase, SqlBindValue, SqliteLike, SqliteRunResult } from '../../s
 import { AttendanceRepository } from '../../src/data/attendanceRepository';
 import { ScheduleRepository } from '../../src/data/scheduleRepository';
 import { BellEvent, TimeBlock, WeeklyAssignment } from '../../src/domain/types';
+import { NotifeeLike, syncBellQueue } from '../../src/services/bellScheduler';
 import {
   ATTENDANCE_STATUS_BADGES,
   createAppStore,
+  DEFAULT_BACKEND_URL,
   useAppStore,
 } from '../../src/store/useAppStore';
 
@@ -439,7 +441,115 @@ describe('useAppStore / createAppStore', () => {
       onTimeRate: 0.5,
     });
 
-    store.getState().setBackendUrl('http://192.168.1.50:8000');
+    await store.getState().setBackendUrl('http://192.168.1.50:8000');
     expect(store.getState().backendUrl).toBe('http://192.168.1.50:8000');
+  });
+
+  it('Important #3: persists mutedDateStr and backendUrl in app_preferences across fresh store bootstrap and clears stale muted date', async () => {
+    const dec14Morning = new Date(2026, 11, 14, 6, 30, 0, 0);
+    const store1 = createAppStore({
+      scheduleRepo,
+      attendanceRepo,
+      syncBells: syncBellsMock,
+      now: () => dec14Morning,
+    });
+    await store1.getState().bootstrap();
+
+    await store1.getState().toggleMuteToday();
+    await store1.getState().setBackendUrl('http://192.168.10.22:8000');
+    expect(store1.getState().mutedDateStr).toBe('2026-12-14');
+    expect(store1.getState().backendUrl).toBe('http://192.168.10.22:8000');
+
+    // Fresh store instance on the same day restores mutedDateStr + backendUrl and omits today's bells
+    const store2Batches: BellEvent[][] = [];
+    const store2 = createAppStore({
+      scheduleRepo: new ScheduleRepository(db),
+      attendanceRepo: new AttendanceRepository(db),
+      syncBells: async (events) => {
+        store2Batches.push(events);
+        return { cancelledCount: 0, scheduledCount: events.length };
+      },
+      now: () => new Date(2026, 11, 14, 8, 0, 0, 0),
+    });
+    await store2.getState().bootstrap();
+
+    expect(store2.getState().mutedDateStr).toBe('2026-12-14');
+    expect(store2.getState().backendUrl).toBe('http://192.168.10.22:8000');
+    expect(store2Batches[0].some((e) => e.dateStr === '2026-12-14')).toBe(false);
+    expect(store2Batches[0].some((e) => e.dateStr === '2026-12-15')).toBe(true);
+
+    // Next calendar day: stale muted_date_str ('2026-12-14') is normalized to null and cleared
+    const store3Batches: BellEvent[][] = [];
+    const store3 = createAppStore({
+      scheduleRepo: new ScheduleRepository(db),
+      attendanceRepo: new AttendanceRepository(db),
+      syncBells: async (events) => {
+        store3Batches.push(events);
+        return { cancelledCount: 0, scheduledCount: events.length };
+      },
+      now: () => new Date(2026, 11, 15, 6, 30, 0, 0),
+    });
+    await store3.getState().bootstrap();
+
+    expect(store3.getState().mutedDateStr).toBeNull();
+    expect(store3.getState().backendUrl).toBe('http://192.168.10.22:8000');
+    expect(await scheduleRepo.getPreference('muted_date_str')).toBeNull();
+    expect(store3Batches[0].some((e) => e.dateStr === '2026-12-15')).toBe(true);
+    expect(DEFAULT_BACKEND_URL).toBe('http://10.0.2.2:8000');
+  });
+
+  it('Critical #1: store mutations succeed and surface usedInexactFallback when Android 14+ exact alarm is denied', async () => {
+    const fixedNow = new Date(2026, 11, 14, 6, 30, 0, 0);
+    const activeTriggers = new Set<string>();
+    const restrictedNotifee: NotifeeLike = {
+      async createChannel(ch) {
+        return ch.id;
+      },
+      async getTriggerNotificationIds() {
+        return Array.from(activeTriggers);
+      },
+      async cancelTriggerNotifications(ids) {
+        for (const id of ids ?? Array.from(activeTriggers)) {
+          activeTriggers.delete(id);
+        }
+      },
+      async createTriggerNotification(notification, trigger) {
+        if (trigger.alarmManager) {
+          throw new Error('SecurityException: SCHEDULE_EXACT_ALARM denied');
+        }
+        const id = notification.id ?? 'auto';
+        activeTriggers.add(id);
+        return id;
+      },
+    };
+
+    const store = createAppStore({
+      scheduleRepo,
+      attendanceRepo,
+      syncBells: (events) => syncBellQueue(events, restrictedNotifee, { now: () => fixedNow.getTime() }),
+      now: () => fixedNow,
+    });
+
+    await store.getState().bootstrap();
+    expect(store.getState().initialized).toBe(true);
+    expect(store.getState().usedInexactFallback).toBe(true);
+    expect(store.getState().upcomingBells.length).toBeGreaterThan(0);
+
+    await store.getState().upsertCourse(makeAssignment(1, 1, '高等数学'));
+    expect(store.getState().usedInexactFallback).toBe(true);
+
+    const blocks = store.getState().blocksByTemplateId['tpl_default_weekday'].filter(
+      (b) => b.blockType !== 'class_slot' || (b.slotIndex !== null && b.slotIndex <= 6),
+    );
+    await store.getState().updateBlocksWithScope(1, blocks, 'day_only', 'test_fallback');
+    expect(store.getState().usedInexactFallback).toBe(true);
+
+    await store.getState().toggleMuteToday();
+    expect(store.getState().mutedDateStr).toBe('2026-12-14');
+    expect(store.getState().usedInexactFallback).toBe(true);
+
+    const undone = await store.getState().undoLastSnapshot();
+    expect(undone).toBe(true);
+    expect(store.getState().usedInexactFallback).toBe(true);
   });
 });

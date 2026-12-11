@@ -83,6 +83,19 @@ function parseTimeToMinutes(raw: string): number | null {
   return hours * 60 + minutes;
 }
 
+function inferSectionGroup(startMin: number, blockType: BlockType): SectionGroup {
+  if (blockType === 'routine') {
+    return 'custom';
+  }
+  if (startMin < 720) {
+    return 'morning_class';
+  }
+  if (startMin < 1020) {
+    return 'afternoon_class';
+  }
+  return 'evening_study';
+}
+
 function normalizeBlocksForDay(blocks: TimeBlock[], templateId: string): TimeBlock[] {
   const sorted = [...blocks].sort(
     (a, b) => a.startMin - b.startMin || a.endMin - b.endMin || a.sortOrder - b.sortOrder,
@@ -227,8 +240,22 @@ export function ScheduleEditorScreen({
   };
 
   const handleBatchRecalculatePress = () => {
-    const classMin = Number(batchClassMinText.trim());
-    const breakMin = Number(batchBreakMinText.trim());
+    const trimmedClass = batchClassMinText.trim();
+    const trimmedBreak = batchBreakMinText.trim();
+    if (trimmedClass === '' || trimmedBreak === '') {
+      setStatusMessage(null);
+      setErrorBanner(null);
+      setBatchViolations([
+        {
+          code: 'INVALID_RANGE',
+          message: '请先填写单节课时与课间休息分钟数（不能为空）。',
+          blockIds: [],
+        },
+      ]);
+      return;
+    }
+    const classMin = Number(trimmedClass);
+    const breakMin = Number(trimmedBreak);
     applyBatchRecalculation(classMin, breakMin);
   };
 
@@ -243,7 +270,7 @@ export function ScheduleEditorScreen({
       mode: 'add',
       editingId: null,
       blockType: 'class_slot',
-      sectionGroup: 'morning_class',
+      sectionGroup: inferSectionGroup(defaultStart, 'class_slot'),
       title: `第${nextSlotNum}节`,
       startTimeText: formatMinuteOfDay(defaultStart),
       endTimeText: formatMinuteOfDay(defaultEnd),
@@ -693,16 +720,22 @@ export function ScheduleEditorScreen({
                         <Pressable
                           key={opt.key}
                           style={[styles.choiceChip, active && styles.choiceChipActive]}
-                          onPress={() =>
+                          onPress={() => {
+                            const parsedStart = parseTimeToMinutes(blockModal.startTimeText) ?? 420;
+                            const nextGroup =
+                              blockModal.mode === 'add'
+                                ? inferSectionGroup(parsedStart, opt.key)
+                                : blockModal.sectionGroup;
                             setBlockModal({
                               ...blockModal,
                               blockType: opt.key,
+                              sectionGroup: nextGroup,
                               startBellSound:
                                 opt.key === 'class_slot' ? 'class_start' : blockModal.startBellSound,
                               endBellSound:
                                 opt.key === 'class_slot' ? 'class_end' : blockModal.endBellSound,
-                            })
-                          }
+                            });
+                          }}
                         >
                           <Text
                             style={[styles.choiceChipText, active && styles.choiceChipTextActive]}

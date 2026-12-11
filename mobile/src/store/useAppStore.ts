@@ -21,6 +21,9 @@ import { syncBellQueue } from '../services/bellScheduler';
 
 export const DEFAULT_BACKEND_URL = 'http://10.0.2.2:8000';
 
+const PREF_MUTED_DATE_STR = 'muted_date_str';
+const PREF_BACKEND_URL = 'backend_url';
+
 export const WEEKDAY_NAMES: Readonly<Record<number, string>> = {
   1: '周一',
   2: '周二',
@@ -104,7 +107,11 @@ function getRollingWindowRange(endDate: Date, days = 7): { startDateStr: string;
 export interface AppStoreDeps {
   scheduleRepo: ScheduleRepository;
   attendanceRepo: AttendanceRepository;
-  syncBells: (events: BellEvent[]) => Promise<{ cancelledCount: number; scheduledCount: number }>;
+  syncBells: (events: BellEvent[]) => Promise<{
+    cancelledCount: number;
+    scheduledCount: number;
+    usedInexactFallback?: boolean;
+  }>;
   now?: () => Date;
 }
 
@@ -138,6 +145,8 @@ export interface AppStoreState {
   mutedDateStr: string | null;
   overflowWarnings: WeeklyAssignment[];
   backendUrl: string;
+  upcomingBells: BellEvent[];
+  usedInexactFallback: boolean;
 }
 
 export interface AppStoreActions {
@@ -155,7 +164,7 @@ export interface AppStoreActions {
   checkInCurrentClass(params: CheckInClassInput): Promise<AttendanceLog>;
   recordClassCompletion(params: RecordClassCompletionInput): Promise<AttendanceLog>;
   refreshBellQueue(now?: Date): Promise<BellEvent[]>;
-  setBackendUrl(url: string): void;
+  setBackendUrl(url: string): Promise<void>;
   clearOverflowWarnings(): void;
 }
 
@@ -204,6 +213,7 @@ function createAppStoreInternal(
     deps: AppStoreDeps,
     state: AppStoreState,
     targetNow: Date,
+    set: (partial: Partial<AppStoreState>) => void,
   ): Promise<BellEvent[]> => {
     const events = buildRollingBellQueue({
       now: targetNow,
@@ -216,7 +226,11 @@ function createAppStoreInternal(
         return { blocks, assignments };
       },
     });
-    await deps.syncBells(events);
+    const result = await deps.syncBells(events);
+    set({
+      upcomingBells: events,
+      usedInexactFallback: Boolean(result.usedInexactFallback),
+    });
     return events;
   };
 
@@ -232,11 +246,38 @@ function createAppStoreInternal(
     mutedDateStr: null,
     overflowWarnings: [],
     backendUrl: DEFAULT_BACKEND_URL,
+    upcomingBells: [],
+    usedInexactFallback: false,
 
     async bootstrap(): Promise<void> {
       const { deps, currentNow } = await getClockNow();
       await deps.scheduleRepo.seedIfEmpty(currentNow.getTime());
-      await loadScheduleIntoState(deps.scheduleRepo, set, { initialized: true });
+
+      const [storedMutedDate, storedBackendUrl] = await Promise.all([
+        deps.scheduleRepo.getPreference(PREF_MUTED_DATE_STR),
+        deps.scheduleRepo.getPreference(PREF_BACKEND_URL),
+      ]);
+
+      const todayStr = formatLocalDateStr(currentNow);
+      let normalizedMutedDate: string | null = storedMutedDate;
+      if (
+        storedMutedDate !== null &&
+        (!/^\d{4}-\d{2}-\d{2}$/.test(storedMutedDate) || storedMutedDate < todayStr)
+      ) {
+        normalizedMutedDate = null;
+        await deps.scheduleRepo.setPreference(PREF_MUTED_DATE_STR, null);
+      }
+
+      const nextBackendUrl =
+        storedBackendUrl !== null && storedBackendUrl.trim().length > 0
+          ? storedBackendUrl
+          : DEFAULT_BACKEND_URL;
+
+      await loadScheduleIntoState(deps.scheduleRepo, set, {
+        initialized: true,
+        mutedDateStr: normalizedMutedDate,
+        backendUrl: nextBackendUrl,
+      });
       await loadAttendanceIntoState(deps.attendanceRepo, currentNow, set);
       await get().refreshBellQueue(currentNow);
     },
@@ -294,9 +335,17 @@ function createAppStoreInternal(
       const { deps, currentNow } = await getClockNow();
       const targetNow = now ?? currentNow;
       const todayStr = formatLocalDateStr(targetNow);
-      const nextMuted = get().mutedDateStr === todayStr ? null : todayStr;
+      const prevMuted = get().mutedDateStr;
+      const nextMuted = prevMuted === todayStr ? null : todayStr;
+      await deps.scheduleRepo.setPreference(PREF_MUTED_DATE_STR, nextMuted);
       set({ mutedDateStr: nextMuted });
-      await syncQueueWithDeps(deps, get(), targetNow);
+      try {
+        await syncQueueWithDeps(deps, get(), targetNow, set);
+      } catch (err) {
+        set({ mutedDateStr: prevMuted });
+        await deps.scheduleRepo.setPreference(PREF_MUTED_DATE_STR, prevMuted).catch(() => undefined);
+        throw err;
+      }
     },
 
     async checkInCurrentClass(params: CheckInClassInput): Promise<AttendanceLog> {
@@ -334,11 +383,13 @@ function createAppStoreInternal(
 
     async refreshBellQueue(now?: Date): Promise<BellEvent[]> {
       const { deps, currentNow } = await getClockNow();
-      return syncQueueWithDeps(deps, get(), now ?? currentNow);
+      return syncQueueWithDeps(deps, get(), now ?? currentNow, set);
     },
 
-    setBackendUrl(url: string): void {
+    async setBackendUrl(url: string): Promise<void> {
       set({ backendUrl: url });
+      const { deps } = await getClockNow();
+      await deps.scheduleRepo.setPreference(PREF_BACKEND_URL, url);
     },
 
     clearOverflowWarnings(): void {

@@ -71,14 +71,23 @@ export function createExpoAudioPlayer(): AudioPlayerLike {
       const source = getSoundAssetSource(soundId);
 
       let loadedSound: ExpoAudioSoundInstance | null = null;
+      let pendingUnload = false;
       const { sound } = await Audio.Sound.createAsync(source, { shouldPlay: true }, (status) => {
-        if (status.isLoaded && status.didJustFinish && loadedSound) {
-          const target = loadedSound;
-          loadedSound = null;
-          void target.unloadAsync();
+        if (status.isLoaded && status.didJustFinish) {
+          if (loadedSound) {
+            const target = loadedSound;
+            loadedSound = null;
+            void target.unloadAsync().catch(() => undefined);
+          } else {
+            pendingUnload = true;
+          }
         }
       });
-      loadedSound = sound;
+      if (pendingUnload) {
+        void sound.unloadAsync().catch(() => undefined);
+      } else {
+        loadedSound = sound;
+      }
     },
   };
 }

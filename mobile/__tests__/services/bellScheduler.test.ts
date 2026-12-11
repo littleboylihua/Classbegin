@@ -1,6 +1,7 @@
 import { BellEvent, BellSoundId } from '../../src/domain/types';
 import {
   BELL_CHANNELS,
+  cancelBellTrigger,
   ensureBellChannels,
   NotifeeLike,
   syncBellQueue,
@@ -170,9 +171,15 @@ describe('bellScheduler & foregroundBell & permissions', () => {
       }),
     ];
 
-    const firstResult = await syncBellQueue(events, mock.api);
+    const firstResult = await syncBellQueue(events, mock.api, {
+      now: () => 1_797_000_000_000,
+    });
 
-    expect(firstResult).toEqual({ cancelledCount: 2, scheduledCount: 2 });
+    expect(firstResult).toEqual({
+      cancelledCount: 2,
+      scheduledCount: 2,
+      usedInexactFallback: false,
+    });
     expect(mock.cancelledIds).toEqual(['old-bell-1', 'old-bell-2']);
 
     const cancelIdx = mock.callOrder.indexOf('cancelTriggerNotifications');
@@ -224,17 +231,177 @@ describe('bellScheduler & foregroundBell & permissions', () => {
       sound: 'gentle_chime',
       triggerAtMs: 1_797_220_000_000,
     });
-    const secondResult = await syncBellQueue([secondEvent], mock.api);
-    expect(secondResult).toEqual({ cancelledCount: 2, scheduledCount: 1 });
+    const secondResult = await syncBellQueue([secondEvent], mock.api, {
+      now: () => 1_797_000_000_000,
+    });
+    expect(secondResult).toEqual({
+      cancelledCount: 2,
+      scheduledCount: 1,
+      usedInexactFallback: false,
+    });
     expect(Array.from(mock.activeTriggerIds)).toEqual(['2026-12-14:blk_nap:start']);
   });
 
   it('syncBellQueue skips cancelTriggerNotifications when no prior triggers exist', async () => {
     const mock = createMockNotifee([]);
-    const result = await syncBellQueue([makeBellEvent()], mock.api);
+    const result = await syncBellQueue([makeBellEvent()], mock.api, {
+      now: () => 1_797_000_000_000,
+    });
 
-    expect(result).toEqual({ cancelledCount: 0, scheduledCount: 1 });
+    expect(result).toEqual({
+      cancelledCount: 0,
+      scheduledCount: 1,
+      usedInexactFallback: false,
+    });
     expect(mock.callOrder).not.toContain('cancelTriggerNotifications');
+  });
+
+  it('Critical #1: syncBellQueue falls back to inexact trigger scheduling when exact alarm throws SecurityException', async () => {
+    const mock = createMockNotifee(['stale-id']);
+    let exactAttemptCount = 0;
+
+    const apiWithSecurityException: NotifeeLike = {
+      ...mock.api,
+      async createTriggerNotification(notification, trigger) {
+        if (trigger.alarmManager) {
+          exactAttemptCount += 1;
+          throw new Error(
+            'java.lang.SecurityException: Caller needs to hold android.permission.SCHEDULE_EXACT_ALARM',
+          );
+        }
+        return mock.api.createTriggerNotification(notification, trigger);
+      },
+    };
+
+    const events = [
+      makeBellEvent({ id: 'evt_1', triggerAtMs: 1_797_202_800_000 }),
+      makeBellEvent({ id: 'evt_2', triggerAtMs: 1_797_208_200_000 }),
+    ];
+
+    const result = await syncBellQueue(events, apiWithSecurityException, {
+      now: () => 1_797_000_000_000,
+    });
+
+    expect(result).toEqual({
+      cancelledCount: 1,
+      scheduledCount: 2,
+      usedInexactFallback: true,
+    });
+    // First event hit SecurityException and flipped fallback; second event skipped exact attempt.
+    expect(exactAttemptCount).toBe(1);
+    expect(mock.scheduledCalls).toHaveLength(2);
+    expect(mock.scheduledCalls[0].trigger).toEqual({
+      type: 0,
+      timestamp: 1_797_202_800_000,
+    });
+    expect(mock.scheduledCalls[1].trigger).toEqual({
+      type: 0,
+      timestamp: 1_797_208_200_000,
+    });
+    expect(Array.from(mock.activeTriggerIds)).toEqual(['evt_1', 'evt_2']);
+  });
+
+  it('Critical #1: syncBellQueue uses inexact triggers immediately when getNotificationSettings reports exact alarms disabled', async () => {
+    const mock = createMockNotifee([]);
+    const apiWithDisabledExactAlarm: NotifeeLike = {
+      ...mock.api,
+      async getNotificationSettings() {
+        return {
+          authorizationStatus: 1,
+          android: { alarm: 0 },
+        };
+      },
+    };
+
+    const result = await syncBellQueue(
+      [makeBellEvent({ id: 'evt_disabled_exact', triggerAtMs: 1_797_202_800_000 })],
+      apiWithDisabledExactAlarm,
+      { now: () => 1_797_000_000_000 },
+    );
+
+    expect(result).toEqual({
+      cancelledCount: 0,
+      scheduledCount: 1,
+      usedInexactFallback: true,
+    });
+    expect(mock.scheduledCalls[0].trigger).toEqual({
+      type: 0,
+      timestamp: 1_797_202_800_000,
+    });
+  });
+
+  it('Important #2: syncBellQueue skips stale timestamps (<= now) and schedules all future events cleanly', async () => {
+    const mock = createMockNotifee(['old_trigger']);
+    const fixedNowMs = 1_797_205_000_000;
+
+    const events = [
+      makeBellEvent({ id: 'stale_past', triggerAtMs: fixedNowMs - 1_000 }),
+      makeBellEvent({ id: 'stale_equal', triggerAtMs: fixedNowMs }),
+      makeBellEvent({ id: 'future_1', triggerAtMs: fixedNowMs + 60_000 }),
+      makeBellEvent({ id: 'future_2', triggerAtMs: fixedNowMs + 120_000 }),
+    ];
+
+    const apiRejectingStale: NotifeeLike = {
+      ...mock.api,
+      async createTriggerNotification(notification, trigger) {
+        if (trigger.timestamp <= fixedNowMs) {
+          throw new Error("'trigger.timestamp' date must be in the future.");
+        }
+        return mock.api.createTriggerNotification(notification, trigger);
+      },
+    };
+
+    const result = await syncBellQueue(events, apiRejectingStale, {
+      now: () => fixedNowMs,
+    });
+
+    expect(result).toEqual({
+      cancelledCount: 1,
+      scheduledCount: 2,
+      usedInexactFallback: false,
+    });
+    expect(Array.from(mock.activeTriggerIds)).toEqual(['future_1', 'future_2']);
+
+    // Also verifies default Date.now filtering when options.now is omitted
+    const realNow = Date.now();
+    const defaultNowMock = createMockNotifee();
+    const defaultResult = await syncBellQueue(
+      [
+        makeBellEvent({ id: 'real_past', triggerAtMs: realNow - 5_000 }),
+        makeBellEvent({ id: 'real_future', triggerAtMs: realNow + 600_000 }),
+      ],
+      defaultNowMock.api,
+    );
+    expect(defaultResult).toEqual({
+      cancelledCount: 0,
+      scheduledCount: 1,
+      usedInexactFallback: false,
+    });
+    expect(Array.from(defaultNowMock.activeTriggerIds)).toEqual(['real_future']);
+  });
+
+  it('cancelBellTrigger cancels single trigger and displayed notification cleanly', async () => {
+    const calls: string[] = [];
+    await cancelBellTrigger('evt_single_1', {
+      async cancelTriggerNotification(id) {
+        calls.push(`trigger:${id}`);
+      },
+      async cancelTriggerNotifications(ids) {
+        calls.push(`triggers:${(ids ?? []).join(',')}`);
+      },
+      async cancelDisplayedNotification(id) {
+        calls.push(`displayed:${id}`);
+      },
+    });
+    expect(calls).toEqual(['trigger:evt_single_1', 'displayed:evt_single_1']);
+
+    const fallbackCalls: string[] = [];
+    await cancelBellTrigger('evt_single_2', {
+      async cancelTriggerNotifications(ids) {
+        fallbackCalls.push(`triggers:${(ids ?? []).join(',')}`);
+      },
+    });
+    expect(fallbackCalls).toEqual(['triggers:evt_single_2']);
   });
 
   it('Review Focus #4: handleIncomingBell plays via player in active state and suppresses duplicate OS notification', async () => {

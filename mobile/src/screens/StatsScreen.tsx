@@ -1,13 +1,11 @@
 import React, { useMemo } from 'react';
 import {
-  Platform,
-  SafeAreaView,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ATTENDANCE_STATUS_BADGES,
   useAppStore,
@@ -142,14 +140,17 @@ export function StatsScreen({ embedded = false }: StatsScreenProps = {}): React.
     return <View style={styles.embeddedContainer}>{content}</View>;
   }
 
-  return <SafeAreaView style={styles.safeArea}>{content}</SafeAreaView>;
+  return (
+    <SafeAreaView edges={['top', 'left', 'right']} style={styles.safeArea}>
+      {content}
+    </SafeAreaView>
+  );
 }
 
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#F5F6F2',
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0,
   },
   embeddedContainer: {
     flex: 1,

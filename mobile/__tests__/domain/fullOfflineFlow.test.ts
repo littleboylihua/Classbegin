@@ -198,7 +198,7 @@ describe('fullOfflineFlow end-to-end integration', () => {
       attendanceRepo,
       syncBells: async (events) => {
         latestSyncedEvents = events;
-        return syncBellQueue(events, notifee.api);
+        return syncBellQueue(events, notifee.api, { now: () => currentNow.getTime() });
       },
       now: () => currentNow,
     });
