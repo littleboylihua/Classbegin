@@ -12,6 +12,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Event as NotifeeEvent } from '@notifee/react-native';
 import { BellEvent, BellSoundId } from './src/domain/types';
+import { AiAssistantScreen } from './src/screens/AiAssistantScreen';
 import { ClassroomScreen } from './src/screens/ClassroomScreen';
 import { ScheduleEditorScreen } from './src/screens/ScheduleEditorScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
@@ -26,7 +27,7 @@ export type RootTabParamList = {
   Timetable: undefined;
   ScheduleAndStats: undefined;
   Settings: undefined;
-  // Phase 2 reserved tab: AIAssistant: undefined;
+  AIAssistant: undefined;
 };
 
 const Tab = createBottomTabNavigator<RootTabParamList>();
@@ -152,6 +153,7 @@ function AppShell(): React.JSX.Element {
   const usedInexactFallback = useAppStore((s) => s.usedInexactFallback);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const refreshBellQueue = useAppStore((s) => s.refreshBellQueue);
+  const probeAiHealth = useAppStore((s) => s.probeAiHealth);
 
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [inexactBannerDismissed, setInexactBannerDismissed] = useState(false);
@@ -196,13 +198,19 @@ function AppShell(): React.JSX.Element {
   useEffect(() => {
     let active = true;
 
-    void bootstrap().catch((err: unknown) => {
-      if (!active) {
-        return;
-      }
-      const message = err instanceof Error ? err.message : '初始化本地数据库失败';
-      setBootstrapError(message);
-    });
+    void bootstrap()
+      .then(() => {
+        if (active) {
+          void probeAiHealth();
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : '初始化本地数据库失败';
+        setBootstrapError(message);
+      });
 
     const appStateSubscription = AppState.addEventListener('change', (nextState) => {
       const prevState = prevAppStateRef.current;
@@ -219,6 +227,9 @@ function AppShell(): React.JSX.Element {
           void refreshBellQueue().catch(() => {
             // Non-fatal in non-native environments without Notifee linkage.
           });
+        }
+        if (nextState === 'active') {
+          void probeAiHealth();
         }
       }
     });
@@ -283,7 +294,7 @@ function AppShell(): React.JSX.Element {
         unsubscribeForeground();
       }
     };
-  }, [bootstrap, markBellHandled, refreshBellQueue, showBellBanner]);
+  }, [bootstrap, markBellHandled, probeAiHealth, refreshBellQueue, showBellBanner]);
 
   useEffect(() => {
     if (foregroundTimerRef.current) {
@@ -443,6 +454,14 @@ function AppShell(): React.JSX.Element {
             options={{
               title: '设置',
               tabBarIcon: ({ focused }) => <TabIconBadge glyph="⚙️" focused={focused} />,
+            }}
+          />
+          <Tab.Screen
+            name="AIAssistant"
+            component={AiAssistantScreen}
+            options={{
+              title: 'AI 助手',
+              tabBarIcon: ({ focused }) => <TabIconBadge glyph="✨" focused={focused} />,
             }}
           />
         </Tab.Navigator>
