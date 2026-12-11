@@ -1,0 +1,391 @@
+import { useStore, UseBoundStore } from 'zustand';
+import { createStore, StoreApi } from 'zustand/vanilla';
+import {
+  AttendanceRepository,
+  WeeklyAttendanceStats,
+} from '../data/attendanceRepository';
+import { openAppDatabase } from '../data/database';
+import { SaveBlocksResult, ScheduleRepository } from '../data/scheduleRepository';
+import { buildRollingBellQueue } from '../domain/bellQueue';
+import {
+  AttendanceLog,
+  AttendanceStatus,
+  BellEvent,
+  EditScope,
+  ScheduleSnapshot,
+  ScheduleTemplate,
+  TimeBlock,
+  WeeklyAssignment,
+} from '../domain/types';
+import { syncBellQueue } from '../services/bellScheduler';
+
+export const DEFAULT_BACKEND_URL = 'http://10.0.2.2:8000';
+
+export const WEEKDAY_NAMES: Readonly<Record<number, string>> = {
+  1: '周一',
+  2: '周二',
+  3: '周三',
+  4: '周四',
+  5: '周五',
+  6: '周六',
+  7: '周日',
+};
+
+export const ATTENDANCE_STATUS_BADGES: Readonly<
+  Record<AttendanceStatus, { label: string; bg: string; fg: string }>
+> = {
+  completed: { label: '已完成', bg: '#DCFCE7', fg: '#166534' },
+  partial: { label: '部分完成', bg: '#FEF3C7', fg: '#92400E' },
+  missed: { label: '未开始', bg: '#FEE2E2', fg: '#991B1B' },
+  skipped: { label: '已跳过', bg: '#E2E8F0', fg: '#475569' },
+};
+
+const EMPTY_WEEKLY_STATS: WeeklyAttendanceStats = {
+  totalLogged: 0,
+  completedCount: 0,
+  partialCount: 0,
+  missedCount: 0,
+  onTimeCount: 0,
+  completionRate: 0,
+  onTimeRate: 0,
+};
+
+let logIdSequence = 0;
+
+function nextAttendanceLogId(timestamp: number): string {
+  logIdSequence += 1;
+  return `att_${timestamp}_${logIdSequence}`;
+}
+
+/**
+ * Formats a Date into local calendar `YYYY-MM-DD` without UTC day shift.
+ */
+export function formatLocalDateStr(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Converts JS Date.getDay() (`0=Sun..6=Sat`) to ISO weekday (`1=Mon..7=Sun`).
+ */
+export function getIsoWeekday(date: Date): number {
+  const jsDay = date.getDay();
+  return jsDay === 0 ? 7 : jsDay;
+}
+
+/**
+ * Formats minute-of-day (`0..1440`) as `HH:MM`.
+ */
+export function formatMinuteOfDay(minuteOfDay: number): string {
+  const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
+  const hours = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const minutes = String(clamped % 60).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
+function getRollingWindowRange(endDate: Date, days = 7): { startDateStr: string; endDateStr: string } {
+  const startDate = new Date(
+    endDate.getFullYear(),
+    endDate.getMonth(),
+    endDate.getDate() - Math.max(0, days - 1),
+    0,
+    0,
+    0,
+    0,
+  );
+  return {
+    startDateStr: formatLocalDateStr(startDate),
+    endDateStr: formatLocalDateStr(endDate),
+  };
+}
+
+export interface AppStoreDeps {
+  scheduleRepo: ScheduleRepository;
+  attendanceRepo: AttendanceRepository;
+  syncBells: (events: BellEvent[]) => Promise<{ cancelledCount: number; scheduledCount: number }>;
+  now?: () => Date;
+}
+
+export interface CheckInClassInput {
+  dateStr: string;
+  dayOfWeek: number;
+  slotIndex: number;
+  subject: string;
+  checkedInAt: number;
+  lateMinutes: number;
+}
+
+export interface RecordClassCompletionInput {
+  dateStr: string;
+  dayOfWeek: number;
+  slotIndex: number;
+  subject: string;
+  completionStatus: AttendanceStatus;
+  note: string | null;
+}
+
+export interface AppStoreState {
+  initialized: boolean;
+  templates: ScheduleTemplate[];
+  blocksByTemplateId: Record<string, TimeBlock[]>;
+  weekdayMap: Record<number, string>;
+  assignments: WeeklyAssignment[];
+  snapshots: ScheduleSnapshot[];
+  recentLogs: AttendanceLog[];
+  weeklyStats: WeeklyAttendanceStats;
+  mutedDateStr: string | null;
+  overflowWarnings: WeeklyAssignment[];
+  backendUrl: string;
+}
+
+export interface AppStoreActions {
+  bootstrap(): Promise<void>;
+  upsertCourse(assignment: WeeklyAssignment): Promise<void>;
+  deleteCourse(dayOfWeek: number, slotIndex: number): Promise<void>;
+  updateBlocksWithScope(
+    dayOfWeek: number,
+    blocks: TimeBlock[],
+    scope: EditScope,
+    snapshotReason?: string,
+  ): Promise<SaveBlocksResult>;
+  undoLastSnapshot(): Promise<boolean>;
+  toggleMuteToday(now?: Date): Promise<void>;
+  checkInCurrentClass(params: CheckInClassInput): Promise<AttendanceLog>;
+  recordClassCompletion(params: RecordClassCompletionInput): Promise<AttendanceLog>;
+  refreshBellQueue(now?: Date): Promise<BellEvent[]>;
+  setBackendUrl(url: string): void;
+  clearOverflowWarnings(): void;
+}
+
+export type AppStore = AppStoreState & AppStoreActions;
+
+function createAppStoreInternal(
+  resolveDeps: () => Promise<AppStoreDeps>,
+  fallbackNow: () => Date,
+): StoreApi<AppStore> {
+  const getClockNow = async (): Promise<{ deps: AppStoreDeps; currentNow: Date }> => {
+    const deps = await resolveDeps();
+    const currentNow = (deps.now ?? fallbackNow)();
+    return { deps, currentNow };
+  };
+
+  const loadScheduleIntoState = async (
+    scheduleRepo: ScheduleRepository,
+    set: (partial: Partial<AppStoreState>) => void,
+    extra?: Partial<AppStoreState>,
+  ): Promise<void> => {
+    const full = await scheduleRepo.getFullState();
+    set({
+      templates: full.templates,
+      blocksByTemplateId: full.blocksByTemplateId,
+      weekdayMap: full.weekdayMap,
+      assignments: full.assignments,
+      snapshots: full.snapshots,
+      ...extra,
+    });
+  };
+
+  const loadAttendanceIntoState = async (
+    attendanceRepo: AttendanceRepository,
+    referenceDate: Date,
+    set: (partial: Partial<AppStoreState>) => void,
+  ): Promise<void> => {
+    const { startDateStr, endDateStr } = getRollingWindowRange(referenceDate, 7);
+    const [recentLogs, weeklyStats] = await Promise.all([
+      attendanceRepo.getLogsInRange(startDateStr, endDateStr),
+      attendanceRepo.getWeeklyStats(startDateStr, endDateStr),
+    ]);
+    set({ recentLogs, weeklyStats });
+  };
+
+  const syncQueueWithDeps = async (
+    deps: AppStoreDeps,
+    state: AppStoreState,
+    targetNow: Date,
+  ): Promise<BellEvent[]> => {
+    const events = buildRollingBellQueue({
+      now: targetNow,
+      horizonHours: 48,
+      mutedDateStr: state.mutedDateStr,
+      getDayPlan: (dayOfWeek: number) => {
+        const templateId = state.weekdayMap[dayOfWeek];
+        const blocks = templateId ? (state.blocksByTemplateId[templateId] ?? []) : [];
+        const assignments = state.assignments.filter((a) => a.dayOfWeek === dayOfWeek);
+        return { blocks, assignments };
+      },
+    });
+    await deps.syncBells(events);
+    return events;
+  };
+
+  return createStore<AppStore>()((set, get) => ({
+    initialized: false,
+    templates: [],
+    blocksByTemplateId: {},
+    weekdayMap: {},
+    assignments: [],
+    snapshots: [],
+    recentLogs: [],
+    weeklyStats: { ...EMPTY_WEEKLY_STATS },
+    mutedDateStr: null,
+    overflowWarnings: [],
+    backendUrl: DEFAULT_BACKEND_URL,
+
+    async bootstrap(): Promise<void> {
+      const { deps, currentNow } = await getClockNow();
+      await deps.scheduleRepo.seedIfEmpty(currentNow.getTime());
+      await loadScheduleIntoState(deps.scheduleRepo, set, { initialized: true });
+      await loadAttendanceIntoState(deps.attendanceRepo, currentNow, set);
+      await get().refreshBellQueue(currentNow);
+    },
+
+    async upsertCourse(assignment: WeeklyAssignment): Promise<void> {
+      const { deps, currentNow } = await getClockNow();
+      await deps.scheduleRepo.upsertAssignment(assignment);
+      await loadScheduleIntoState(deps.scheduleRepo, set);
+      await get().refreshBellQueue(currentNow);
+    },
+
+    async deleteCourse(dayOfWeek: number, slotIndex: number): Promise<void> {
+      const { deps, currentNow } = await getClockNow();
+      await deps.scheduleRepo.deleteAssignment(dayOfWeek, slotIndex);
+      await loadScheduleIntoState(deps.scheduleRepo, set);
+      await get().refreshBellQueue(currentNow);
+    },
+
+    async updateBlocksWithScope(
+      dayOfWeek: number,
+      blocks: TimeBlock[],
+      scope: EditScope,
+      snapshotReason?: string,
+    ): Promise<SaveBlocksResult> {
+      const { deps, currentNow } = await getClockNow();
+      const result = await deps.scheduleRepo.saveBlocksWithScope(
+        dayOfWeek,
+        blocks,
+        scope,
+        snapshotReason,
+        currentNow.getTime(),
+      );
+      await loadScheduleIntoState(deps.scheduleRepo, set, {
+        overflowWarnings: result.overflowAssignments,
+      });
+      await get().refreshBellQueue(currentNow);
+      return result;
+    },
+
+    async undoLastSnapshot(): Promise<boolean> {
+      const latest = get().snapshots[0];
+      if (!latest) {
+        return false;
+      }
+      const { deps, currentNow } = await getClockNow();
+      await deps.scheduleRepo.restoreSnapshot(latest.id);
+      await loadScheduleIntoState(deps.scheduleRepo, set, {
+        overflowWarnings: [],
+      });
+      await get().refreshBellQueue(currentNow);
+      return true;
+    },
+
+    async toggleMuteToday(now?: Date): Promise<void> {
+      const { deps, currentNow } = await getClockNow();
+      const targetNow = now ?? currentNow;
+      const todayStr = formatLocalDateStr(targetNow);
+      const nextMuted = get().mutedDateStr === todayStr ? null : todayStr;
+      set({ mutedDateStr: nextMuted });
+      await syncQueueWithDeps(deps, get(), targetNow);
+    },
+
+    async checkInCurrentClass(params: CheckInClassInput): Promise<AttendanceLog> {
+      const { deps, currentNow } = await getClockNow();
+      const log = await deps.attendanceRepo.recordCheckIn({
+        id: nextAttendanceLogId(params.checkedInAt),
+        dateStr: params.dateStr,
+        dayOfWeek: params.dayOfWeek,
+        slotIndex: params.slotIndex,
+        subject: params.subject,
+        checkedInAt: params.checkedInAt,
+        lateMinutes: params.lateMinutes,
+        createdAt: params.checkedInAt,
+      });
+      await loadAttendanceIntoState(deps.attendanceRepo, currentNow, set);
+      return log;
+    },
+
+    async recordClassCompletion(params: RecordClassCompletionInput): Promise<AttendanceLog> {
+      const { deps, currentNow } = await getClockNow();
+      const nowMs = currentNow.getTime();
+      const log = await deps.attendanceRepo.recordCompletion({
+        id: nextAttendanceLogId(nowMs),
+        dateStr: params.dateStr,
+        dayOfWeek: params.dayOfWeek,
+        slotIndex: params.slotIndex,
+        subject: params.subject,
+        completionStatus: params.completionStatus,
+        note: params.note,
+        createdAt: nowMs,
+      });
+      await loadAttendanceIntoState(deps.attendanceRepo, currentNow, set);
+      return log;
+    },
+
+    async refreshBellQueue(now?: Date): Promise<BellEvent[]> {
+      const { deps, currentNow } = await getClockNow();
+      return syncQueueWithDeps(deps, get(), now ?? currentNow);
+    },
+
+    setBackendUrl(url: string): void {
+      set({ backendUrl: url });
+    },
+
+    clearOverflowWarnings(): void {
+      set({ overflowWarnings: [] });
+    },
+  }));
+}
+
+/**
+ * Creates an isolated Zustand store instance with injected repositories and bell sync.
+ */
+export function createAppStore(deps: AppStoreDeps): StoreApi<AppStore> {
+  return createAppStoreInternal(async () => deps, deps.now ?? (() => new Date()));
+}
+
+let defaultDepsPromise: Promise<AppStoreDeps> | null = null;
+
+function resolveDefaultDeps(): Promise<AppStoreDeps> {
+  if (!defaultDepsPromise) {
+    defaultDepsPromise = openAppDatabase()
+      .then((db) => ({
+        scheduleRepo: new ScheduleRepository(db),
+        attendanceRepo: new AttendanceRepository(db),
+        syncBells: (events: BellEvent[]) => syncBellQueue(events),
+      }))
+      .catch((err) => {
+        defaultDepsPromise = null;
+        throw err;
+      });
+  }
+  return defaultDepsPromise;
+}
+
+const defaultAppStore = createAppStoreInternal(resolveDefaultDeps, () => new Date());
+
+function useAppStoreImpl(): AppStore;
+function useAppStoreImpl<U>(selector: (state: AppStore) => U): U;
+function useAppStoreImpl<U>(selector?: (state: AppStore) => U) {
+  return selector ? useStore(defaultAppStore, selector) : useStore(defaultAppStore);
+}
+
+/**
+ * Singleton React hook & StoreApi for the ClassBegin offline mobile app.
+ */
+export const useAppStore: UseBoundStore<StoreApi<AppStore>> = Object.assign(useAppStoreImpl, {
+  getState: defaultAppStore.getState,
+  getInitialState: defaultAppStore.getInitialState,
+  setState: defaultAppStore.setState,
+  subscribe: defaultAppStore.subscribe,
+});
