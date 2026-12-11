@@ -171,6 +171,7 @@ async def run_chat_edit(
     total_usage = UsageStats()
     final_reply = ""
     last_content = ""
+    completed_naturally = False
 
     try:
         for _ in range(max_tool_steps):
@@ -183,6 +184,7 @@ async def run_chat_edit(
 
             if not turn.tool_calls:
                 final_reply = last_content
+                completed_naturally = True
                 break
 
             messages.append(_assistant_tool_call_message(turn))
@@ -219,6 +221,22 @@ async def run_chat_edit(
             event="error",
             content=str(exc),
             proposal=None,
+            usage=total_usage,
+        )
+        return
+
+    if not completed_naturally:
+        error_text = (
+            f"工具调用已达到最大步数上限（{max_tool_steps} 步），未完成本次修改，"
+            "请缩小调整范围后重试。"
+        )
+        store.save_chat_message(clean_session, "user", clean_message)
+        store.save_chat_message(clean_session, "assistant", error_text)
+        yield ChatEditStreamEvent(
+            event="error",
+            content=error_text,
+            proposal=None,
+            violations=[],
             usage=total_usage,
         )
         return

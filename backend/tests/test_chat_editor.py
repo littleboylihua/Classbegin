@@ -212,6 +212,36 @@ def test_editor_tools_schema_and_execution_against_sandbox_and_store():
                 status="pending",
                 sort_order=2,
             ),
+            SyllabusItemDTO(
+                id="syl-math-1",
+                document_id="doc-algo",
+                title="极限与连续",
+                subject="高等数学",
+                estimated_lessons=1,
+                source_ref="第1章 p.1",
+                status="pending",
+                sort_order=3,
+            ),
+            SyllabusItemDTO(
+                id="syl-la-1",
+                document_id="doc-algo",
+                title="矩阵与行列式",
+                subject="线性代数",
+                estimated_lessons=1,
+                source_ref="第1章 p.1",
+                status="pending",
+                sort_order=4,
+            ),
+            SyllabusItemDTO(
+                id="syl-phy-1",
+                document_id="doc-algo",
+                title="刚体力学",
+                subject="大学物理",
+                estimated_lessons=1,
+                source_ref="第2章 p.10",
+                status="pending",
+                sort_order=5,
+            ),
         ],
     )
 
@@ -228,6 +258,26 @@ def test_editor_tools_schema_and_execution_against_sandbox_and_store():
     assert pulled["ok"] is True
     assert pulled["count"] == 1
     assert pulled["tasks"][0]["id"] == "syl-algo-1"
+
+    # Abbreviation / ordered subsequence matches (高数 -> 高等数学, 线代 -> 线性代数, 大物 -> 大学物理)
+    for abbr, expected_id in [("高数", "syl-math-1"), ("线代", "syl-la-1"), ("大物", "syl-phy-1")]:
+        abbr_res = execute_editor_tool(
+            "pull_syllabus_tasks",
+            {"limit": 5, "subject": abbr},
+            sandbox,
+            store=store,
+        )
+        assert abbr_res["ok"] is True
+        assert abbr_res["count"] == 1
+        assert abbr_res["tasks"][0]["id"] == expected_id
+
+    none_res = execute_editor_tool(
+        "pull_syllabus_tasks",
+        {"limit": 5, "subject": "化学"},
+        sandbox,
+        store=store,
+    )
+    assert none_res == {"ok": True, "tasks": [], "count": 0}
 
     inspected = execute_editor_tool("inspect_schedule", {"day_of_week": 3}, sandbox)
     assert inspected["ok"] is True
@@ -602,7 +652,7 @@ async def test_chat_editor_clarification_without_mutations_and_max_tool_steps_bo
     assert clarify_events[0].proposal is None
     assert clarify_events[0].content == "请问您想调整星期几的哪一节课？"
 
-    # Runaway tool-call loop halts cleanly at max_tool_steps
+    # Runaway tool-call loop halts cleanly at max_tool_steps with error event and proposal=None
     looping_turns = [
         (
             ToolTurnResponse(
@@ -631,6 +681,58 @@ async def test_chat_editor_clarification_without_mutations_and_max_tool_steps_bo
     assert len(loop_llm.calls) == 3
     assert len(loop_result.tool_calls) == 3
     assert loop_result.proposal is None
+    assert "3" in loop_result.reply
+
+    # Exhausting max_tool_steps AFTER an earlier mutation MUST emit error with proposal=None (no half-applied proposal)
+    mutating_exhaust_llm = ScriptedToolMockLLMClient(
+        [
+            (
+                ToolTurnResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCallDTO(
+                            id="call_mut_1",
+                            name="assign_course",
+                            arguments={"day_of_week": 1, "slot_index": 1, "subject": "高等数学"},
+                        )
+                    ],
+                ),
+                UsageStats(prompt_tokens=80, completion_tokens=15, total_tokens=95, latency_ms=10.0, model="mock"),
+            ),
+            (
+                ToolTurnResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCallDTO(
+                            id="call_mut_2",
+                            name="inspect_schedule",
+                            arguments={"day_of_week": 1},
+                        )
+                    ],
+                ),
+                UsageStats(prompt_tokens=90, completion_tokens=15, total_tokens=105, latency_ms=10.0, model="mock"),
+            ),
+        ]
+    )
+    exhaust_events = [
+        ev
+        async for ev in run_chat_edit(
+            session_id="sess-exhaust-mut",
+            user_message="安排周一第一节高数并继续调整",
+            state=initial_state,
+            llm_client=mutating_exhaust_llm,
+            store=store,
+            max_tool_steps=2,
+        )
+    ]
+    assert exhaust_events[-1].event == "error"
+    assert exhaust_events[-1].proposal is None
+    assert "2" in (exhaust_events[-1].content or "")
+    assert "proposal" not in [ev.event for ev in exhaust_events]
+    exhaust_history = store.get_chat_history("sess-exhaust-mut")
+    assert len(exhaust_history) == 2
+    assert exhaust_history[1]["role"] == "assistant"
+    assert "2" in exhaust_history[1]["content"]
 
 
 def test_post_schedule_chat_edit_sse_endpoint_streams_and_persists_session(tmp_path: Path):
@@ -853,13 +955,29 @@ async def test_chat_editor_pulls_syllabus_tasks_and_links_referenced_item_ids(
         ]
     )
 
-    result = await execute_chat_edit(
-        session_id="sess-syl",
-        user_message="从高数大纲里抽一个任务安排到周二第一节",
-        state=create_default_schedule_state(),
-        llm_client=llm,
-        store=store,
-    )
-    assert result.proposal is not None
-    assert result.proposal.referenced_syllabus_item_ids == ["syl-limit-1"]
-    assert result.proposal.proposed_state.assignments[0].syllabus_item_id == "syl-limit-1"
+    events = [
+        ev
+        async for ev in run_chat_edit(
+            session_id="sess-syl",
+            user_message="从高数大纲里抽一个任务安排到周二第一节",
+            state=create_default_schedule_state(),
+            llm_client=llm,
+            store=store,
+        )
+    ]
+    pull_results = [
+        ev.tool_result
+        for ev in events
+        if ev.event == "tool_result" and ev.tool_name == "pull_syllabus_tasks"
+    ]
+    assert len(pull_results) == 1
+    assert pull_results[0] is not None
+    assert pull_results[0]["ok"] is True
+    assert pull_results[0]["count"] >= 1
+    assert any(t["id"] == "syl-limit-1" for t in pull_results[0]["tasks"])
+
+    assert events[-1].event == "proposal"
+    proposal = events[-1].proposal
+    assert proposal is not None
+    assert proposal.referenced_syllabus_item_ids == ["syl-limit-1"]
+    assert proposal.proposed_state.assignments[0].syllabus_item_id == "syl-limit-1"

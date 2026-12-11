@@ -306,6 +306,15 @@ def _handle_clear_slot(
     )
 
 
+def _is_ordered_subsequence(needle: str, haystack: str) -> bool:
+    """Return True if all non-whitespace chars of `needle` appear in order in `haystack`."""
+    compact = "".join(needle.split())
+    if not compact:
+        return False
+    it = iter(haystack)
+    return all(ch in it for ch in compact)
+
+
 def _handle_pull_syllabus_tasks(
     args: dict[str, Any], _sandbox: ScheduleSandbox, store: BackendStore | None
 ) -> dict[str, Any]:
@@ -323,7 +332,7 @@ def _handle_pull_syllabus_tasks(
     if subject and subject.strip():
         needle = subject.strip().lower()
         exact = [item for item in pending if item.subject.strip().lower() == needle]
-        matched = (
+        substring = (
             exact
             if exact
             else [
@@ -332,6 +341,16 @@ def _handle_pull_syllabus_tasks(
                 if needle in item.subject.lower()
                 or item.subject.lower() in needle
                 or needle in item.title.lower()
+            ]
+        )
+        matched = (
+            substring
+            if substring
+            else [
+                item
+                for item in pending
+                if _is_ordered_subsequence(needle, item.subject.lower())
+                or _is_ordered_subsequence(needle, item.title.lower())
             ]
         )
     else:
