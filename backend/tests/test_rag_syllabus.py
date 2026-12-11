@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import sqlite3
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -540,6 +542,207 @@ def test_syllabus_api_review_focus_3_and_backlog_roundtrip(tmp_path: Path):
         offline_body = resp_offline.json()
         assert len(offline_body["items"]) == 2
         assert offline_body["usage"]["total_tokens"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        store.close()
+        chunk_index.close()
+
+
+def test_positional_limits_and_non_monotonic_same_page_pdf_toc():
+    # Fix #1: Positional max_bytes and max_pages parameters
+    with pytest.raises(DocumentTooLargeError) as pos_byte_exc:
+        parse_study_document("small.txt", b"0123456789abcdef", 8, 5)
+    assert pos_byte_exc.value.reason == "bytes"
+
+    pdf_3_pages = _make_pdf_bytes(["Page 1", "Page 2", "Page 3"])
+    with pytest.raises(DocumentTooLargeError) as pos_page_exc:
+        parse_study_document("three.pdf", pdf_3_pages, 1024 * 1024, 2)
+    assert pos_page_exc.value.reason == "pages"
+
+    # Fix #3a: Same-page unmatched siblings must not duplicate full page text
+    same_page_unmatched = _make_pdf_bytes(
+        ["Unique body paragraph about Laplace transforms on page one."],
+        toc=[
+            [1, "Chapter 1", 1],
+            [2, "Bookmark Alias Alpha", 1],
+            [2, "Bookmark Alias Beta", 1],
+            [2, "Bookmark Alias Gamma", 1],
+        ],
+    )
+    parsed_same = parse_study_document("same_page.pdf", same_page_unmatched)
+    full_page_hits = [
+        s for s in parsed_same.sections if "Laplace transforms" in s.content
+    ]
+    assert len(full_page_hits) == 1
+    assert sum("Laplace transforms" in c.content for c in parsed_same.chunks) == 1
+
+    # Fix #3a: Forward-only search avoids rewinding onto earlier occurrences
+    forward_pdf = _make_pdf_bytes(
+        [
+            "Intro mentions Beta briefly.\n"
+            "Section Alpha details limits.\n"
+            "Section Gamma covers series."
+        ],
+        toc=[
+            [1, "Section Alpha", 1],
+            [1, "Beta", 1],  # only appears BEFORE Section Alpha; forward search must not rewind
+            [1, "Section Gamma", 1],
+        ],
+    )
+    parsed_forward = parse_study_document("forward.pdf", forward_pdf)
+    assert "Section Alpha details limits." in parsed_forward.sections[0].content
+    assert parsed_forward.sections[1].content == ""
+    assert "Section Gamma" in parsed_forward.sections[2].content
+
+    # Fix #3b: Non-monotonic bookmark page numbers never duplicate trailing pages
+    non_monotonic_pdf = _make_pdf_bytes(
+        [
+            "UniquePageOneAlpha",
+            "UniquePageTwoBeta",
+            "UniquePageThreeGamma",
+            "UniquePageFourDelta",
+        ],
+        toc=[
+            [1, "Ch 1", 1],
+            [1, "Out-of-order Jump", 3],
+            [1, "Ch 2", 2],
+            [1, "Ch 3", 4],
+        ],
+    )
+    parsed_non_mono = parse_study_document("non_mono.pdf", non_monotonic_pdf)
+    for token in (
+        "UniquePageOneAlpha",
+        "UniquePageTwoBeta",
+        "UniquePageThreeGamma",
+        "UniquePageFourDelta",
+    ):
+        assert sum(token in s.content for s in parsed_non_mono.sections) == 1
+
+
+def test_local_chunk_index_section_scoped_search():
+    md = "\n".join(
+        [
+            "# 第1章 极限",
+            "## 定义",
+            "极限的定义关注数列或函数在无限趋近过程中的稳定值。",
+            "# 第2章 导数",
+            "## 定义",
+            "导数的定义关注函数增量与自变量增量之比的极限变化率。",
+        ]
+    ).encode("utf-8")
+    parsed = parse_study_document("scoped.md", md, subject="高等数学")
+    index = LocalChunkIndex(":memory:")
+    index.index_document(parsed)
+
+    sec_limit = next(s for s in parsed.sections if s.source_ref == "第1章 极限 > 定义")
+    sec_deriv = next(s for s in parsed.sections if s.source_ref == "第2章 导数 > 定义")
+
+    scoped_limit_hits = index.search(
+        parsed.document_id,
+        "定义 稳定值 变化率",
+        top_k=5,
+        section_id=sec_limit.section_id,
+    )
+    assert len(scoped_limit_hits) == 1
+    assert scoped_limit_hits[0].source_ref == "第1章 极限 > 定义"
+
+    scoped_deriv_hits = index.search(
+        parsed.document_id,
+        "定义 稳定值 变化率",
+        top_k=5,
+        section_id=sec_deriv.section_id,
+    )
+    assert len(scoped_deriv_hits) == 1
+    assert scoped_deriv_hits[0].source_ref == "第2章 导数 > 定义"
+
+
+@pytest.mark.asyncio
+async def test_decompose_to_backlog_preserves_tail_coverage_over_50_sections():
+    lines: list[str] = []
+    for idx in range(1, 76):
+        lines.append(f"# 第{idx}节 专题{idx}")
+        lines.append(f"这是第{idx}节的详细知识点内容，包含例题与课后习题讲解。")
+    parsed = parse_study_document(
+        "seventy_five_sections.md",
+        "\n".join(lines).encode("utf-8"),
+        subject="综合复习",
+    )
+    assert len(parsed.sections) == 75
+
+    index = LocalChunkIndex(":memory:")
+    index.index_document(parsed)
+
+    mock_llm = ScriptedSyllabusLLMClient(
+        [
+            (
+                LLMDecomposedTasks(
+                    tasks=[
+                        DecomposedTaskItem(
+                            title="开篇第1节复习",
+                            subject="综合复习",
+                            estimated_lessons=1,
+                            source_ref="第1节 专题1",
+                        ),
+                        DecomposedTaskItem(
+                            title="收尾第75节总结",
+                            subject="综合复习",
+                            estimated_lessons=1,
+                            source_ref="第75节 专题75",
+                        ),
+                    ]
+                ),
+                UsageStats(prompt_tokens=300, completion_tokens=50, total_tokens=350, model="mock"),
+            )
+        ]
+    )
+
+    items, usage = await decompose_to_backlog(
+        parsed,
+        lesson_minutes=50,
+        llm_client=mock_llm,
+        chunk_index=index,
+    )
+    assert usage.total_tokens == 350
+    assert items[-1].source_ref == "第75节 专题75"
+
+    prompt_payload = json.loads(mock_llm.calls[0][1]["content"])
+    assert len(prompt_payload["sections"]) <= 50
+    assert "第75节 专题75" in prompt_payload["available_source_refs"]
+    all_summarized_refs = [
+        ref
+        for entry in prompt_payload["sections"]
+        for ref in entry.get("included_source_refs", [entry["source_ref"]])
+    ]
+    assert "第1节 专题1" in all_summarized_refs
+    assert "第40节 专题40" in all_summarized_refs
+    assert "第75节 专题75" in all_summarized_refs
+
+
+def test_upload_failure_cleans_up_orphaned_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_file = tmp_path / "orphan_guard.db"
+    store = BackendStore(db_file)
+    chunk_index = LocalChunkIndex(db_file)
+
+    async def _failing_decompose(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("Simulated decomposer failure")
+
+    monkeypatch.setattr("app.api.syllabus.decompose_to_backlog", _failing_decompose)
+    app.dependency_overrides[get_backend_store] = lambda: store
+    app.dependency_overrides[get_chunk_index] = lambda: chunk_index
+    app.dependency_overrides[get_llm_client] = lambda: ScriptedSyllabusLLMClient([])
+
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/api/v1/syllabus/upload",
+            files={"file": ("fail.md", b"# Ch 1\nSome syllabus content.", "text/markdown")},
+        )
+        assert resp.status_code == 500
+        assert store.list_syllabus_documents() == []
+        assert store.list_syllabus_items() == []
+        with sqlite3.connect(db_file) as conn:
+            chunk_rows = conn.execute("SELECT COUNT(*) FROM rag_chunks").fetchone()[0]
+        assert chunk_rows == 0
     finally:
         app.dependency_overrides.clear()
         store.close()

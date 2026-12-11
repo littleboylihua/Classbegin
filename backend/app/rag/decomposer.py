@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 from app.llm.client import LLMClient
-from app.rag.parser import DocumentSection, ParsedDocument
+from app.rag.parser import DocumentChunk, DocumentSection, ParsedDocument
 from app.rag.vector_store import LocalChunkIndex
 from app.schemas.schedule import SyllabusItemDTO, UsageStats
 
@@ -72,37 +72,102 @@ def _snap_source_ref(
     return valid_refs[fallback_idx % len(valid_refs)]
 
 
+def _partition_sections_evenly(
+    sections: list[DocumentSection],
+    max_groups: int,
+) -> list[list[DocumentSection]]:
+    """Partition consecutive sections into `<= max_groups` balanced non-empty groups."""
+    total = len(sections)
+    if total <= max_groups:
+        return [[sec] for sec in sections]
+    groups: list[list[DocumentSection]] = []
+    for idx in range(max_groups):
+        start = (idx * total) // max_groups
+        end = ((idx + 1) * total) // max_groups
+        if end > start:
+            groups.append(sections[start:end])
+    return groups
+
+
+def _collect_section_excerpts(
+    sec: DocumentSection,
+    doc_id: str,
+    chunks_by_section: dict[str, list[DocumentChunk]],
+    chunk_index: LocalChunkIndex | None,
+) -> list[str]:
+    """Return up to 2 compact excerpts for a dense section without cross-section bleed."""
+    if len(sec.content.strip()) <= 400:
+        return []
+    section_chunks = chunks_by_section.get(sec.section_id, [])
+    if chunk_index is not None and len(section_chunks) > 2:
+        hits = chunk_index.search(
+            doc_id,
+            sec.title or sec.source_ref,
+            top_k=2,
+            section_id=sec.section_id,
+        )
+        excerpts = [hit.content.strip()[:200] for hit in hits if hit.content.strip()]
+        if excerpts:
+            return excerpts
+    if len(section_chunks) > 1:
+        picked = [section_chunks[0], section_chunks[-1]]
+        return [c.content.strip()[:200] for c in picked if c.content.strip()]
+    return []
+
+
 def _build_section_summaries(
     doc: ParsedDocument,
     chunk_index: LocalChunkIndex | None,
     *,
     max_sections: int = 50,
 ) -> list[dict[str, Any]]:
-    candidates = _select_leaf_sections(doc.sections)[:max_sections]
-    summaries: list[dict[str, Any]] = []
-    for sec in candidates:
-        excerpt = sec.content.strip()[:200]
-        retrieved_excerpts: list[str] = []
-        if chunk_index is not None and len(sec.content.strip()) > 400:
-            hits = chunk_index.search(
-                doc.document_id,
-                sec.title or sec.source_ref,
-                top_k=2,
-            )
-            retrieved_excerpts = [hit.content[:200] for hit in hits if hit.content.strip()]
+    candidates = _select_leaf_sections(doc.sections)
+    chunks_by_section: dict[str, list[DocumentChunk]] = {}
+    for chunk in doc.chunks:
+        chunks_by_section.setdefault(chunk.section_id, []).append(chunk)
 
-        entry: dict[str, Any] = {
-            "source_ref": sec.source_ref,
-            "title": sec.title,
-            "char_count": len(sec.content),
-            "excerpt": excerpt,
+    groups = _partition_sections_evenly(candidates, max_sections)
+    summaries: list[dict[str, Any]] = []
+    for group in groups:
+        if len(group) == 1:
+            sec = group[0]
+            retrieved_excerpts = _collect_section_excerpts(
+                sec,
+                doc.document_id,
+                chunks_by_section,
+                chunk_index,
+            )
+            entry: dict[str, Any] = {
+                "source_ref": sec.source_ref,
+                "title": sec.title,
+                "char_count": len(sec.content),
+                "excerpt": sec.content.strip()[:200],
+            }
+            if sec.page_start is not None:
+                entry["page_start"] = sec.page_start
+                entry["page_end"] = sec.page_end
+            if retrieved_excerpts:
+                entry["retrieved_chunks"] = retrieved_excerpts
+            summaries.append(entry)
+            continue
+
+        first, last = group[0], group[-1]
+        excerpt_parts = [
+            s.content.strip()[:90]
+            for s in (first, last)
+            if s.content.strip()
+        ]
+        group_entry: dict[str, Any] = {
+            "source_ref": first.source_ref,
+            "title": f"{first.title.strip()} ~ {last.title.strip()}",
+            "included_source_refs": [s.source_ref for s in group],
+            "char_count": sum(len(s.content) for s in group),
+            "excerpt": " | ".join(excerpt_parts)[:220],
         }
-        if sec.page_start is not None:
-            entry["page_start"] = sec.page_start
-            entry["page_end"] = sec.page_end
-        if retrieved_excerpts:
-            entry["retrieved_chunks"] = retrieved_excerpts
-        summaries.append(entry)
+        if first.page_start is not None or last.page_end is not None:
+            group_entry["page_start"] = first.page_start
+            group_entry["page_end"] = last.page_end
+        summaries.append(group_entry)
     return summaries
 
 

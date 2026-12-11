@@ -135,8 +135,20 @@ class LocalChunkIndex:
 
                 CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc
                     ON rag_chunks (document_id, chunk_index);
+
+                CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc_section
+                    ON rag_chunks (document_id, section_id, chunk_index);
                 """
             )
+
+    def delete_document(self, doc_id: str) -> int:
+        """Delete all persisted chunks for `doc_id` and return removed row count."""
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM rag_chunks WHERE document_id = ?",
+                (doc_id,),
+            )
+            return int(cursor.rowcount or 0)
 
     def index_document(self, doc: ParsedDocument) -> int:
         """Idempotently replace and persist all chunks for `doc.document_id`."""
@@ -166,18 +178,34 @@ class LocalChunkIndex:
                 )
         return len(doc.chunks)
 
-    def get_chunks(self, doc_id: str) -> list[DocumentChunk]:
-        """Load persisted chunks for `doc_id` ordered by `chunk_index`."""
+    def get_chunks(
+        self,
+        doc_id: str,
+        *,
+        section_id: str | None = None,
+    ) -> list[DocumentChunk]:
+        """Load persisted chunks for `doc_id` (optionally scoped to `section_id`) ordered by `chunk_index`."""
         with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT chunk_id, document_id, section_id, source_ref, content, chunk_index
-                FROM rag_chunks
-                WHERE document_id = ?
-                ORDER BY chunk_index ASC, rowid ASC
-                """,
-                (doc_id,),
-            ).fetchall()
+            if section_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT chunk_id, document_id, section_id, source_ref, content, chunk_index
+                    FROM rag_chunks
+                    WHERE document_id = ? AND section_id = ?
+                    ORDER BY chunk_index ASC, rowid ASC
+                    """,
+                    (doc_id, section_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT chunk_id, document_id, section_id, source_ref, content, chunk_index
+                    FROM rag_chunks
+                    WHERE document_id = ?
+                    ORDER BY chunk_index ASC, rowid ASC
+                    """,
+                    (doc_id,),
+                ).fetchall()
         return [
             DocumentChunk(
                 chunk_id=row["chunk_id"],
@@ -190,12 +218,18 @@ class LocalChunkIndex:
             for row in rows
         ]
 
-    def search(self, doc_id: str, query: str, top_k: int = 5) -> list[SearchHit]:
-        """Rank chunks for `doc_id` by CJK+English TF-IDF cosine similarity (and optional embeddings)."""
+    def search(
+        self,
+        doc_id: str,
+        query: str,
+        top_k: int = 5,
+        section_id: str | None = None,
+    ) -> list[SearchHit]:
+        """Rank chunks for `doc_id` (optionally scoped to `section_id`) by CJK+English TF-IDF cosine similarity."""
         if top_k <= 0 or not query or not query.strip():
             return []
 
-        chunks = self.get_chunks(doc_id)
+        chunks = self.get_chunks(doc_id, section_id=section_id)
         if not chunks:
             return []
 

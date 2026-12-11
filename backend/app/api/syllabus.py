@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import anyio
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
@@ -99,12 +100,14 @@ async def upload_syllabus(
     filename = file.filename or "study_material.txt"
 
     try:
-        parsed = parse_study_document(
-            filename=filename,
-            content=content,
-            subject=subject,
-            max_bytes=settings.max_upload_bytes,
-            max_pages=settings.max_pdf_pages,
+        parsed = await anyio.to_thread.run_sync(
+            lambda: parse_study_document(
+                filename=filename,
+                content=content,
+                max_bytes=settings.max_upload_bytes,
+                max_pages=settings.max_pdf_pages,
+                subject=subject,
+            )
         )
     except DocumentTooLargeError as exc:
         http_status = 413 if exc.reason == "bytes" else 422
@@ -112,24 +115,32 @@ async def upload_syllabus(
     except UnsupportedDocumentError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    chunk_count = chunk_index.index_document(parsed)
+    chunk_count = await anyio.to_thread.run_sync(chunk_index.index_document, parsed)
     effective_llm = _resolve_effective_llm_client(llm_client)
-    backlog_items, usage = await decompose_to_backlog(
-        parsed,
-        lesson_minutes=lesson_minutes,
-        llm_client=effective_llm,
-        chunk_index=chunk_index,
-    )
+    try:
+        backlog_items, usage = await decompose_to_backlog(
+            parsed,
+            lesson_minutes=lesson_minutes,
+            llm_client=effective_llm,
+            chunk_index=chunk_index,
+        )
 
-    doc_record = store.create_syllabus_document(
-        doc_id=parsed.document_id,
-        filename=parsed.filename,
-        subject=parsed.subject,
-        page_count=parsed.page_count,
-        chunk_count=chunk_count,
-        items=backlog_items,
-    )
-    persisted_items = store.list_syllabus_items(document_id=parsed.document_id)
+        doc_record = await anyio.to_thread.run_sync(
+            lambda: store.create_syllabus_document(
+                doc_id=parsed.document_id,
+                filename=parsed.filename,
+                subject=parsed.subject,
+                page_count=parsed.page_count,
+                chunk_count=chunk_count,
+                items=backlog_items,
+            )
+        )
+        persisted_items = await anyio.to_thread.run_sync(
+            lambda: store.list_syllabus_items(document_id=parsed.document_id)
+        )
+    except Exception:
+        await anyio.to_thread.run_sync(chunk_index.delete_document, parsed.document_id)
+        raise
 
     return SyllabusUploadResponse(
         document=SyllabusDocumentDTO.model_validate(doc_record),

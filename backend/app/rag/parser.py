@@ -335,13 +335,17 @@ def _slice_same_page_toc_entries(
     search_from = 0
     for entry in entries_on_page:
         idx = page_text.find(entry.title, search_from)
-        if idx == -1:
-            idx = page_text.find(entry.title)
         positions.append(idx if idx != -1 else None)
         if idx != -1:
             search_from = idx + len(entry.title)
 
+    first_matched_idx = next(
+        (idx for idx, pos in enumerate(positions) if pos is not None),
+        None,
+    )
+    unmatched_assigned = False
     results: list[str] = []
+
     for idx, entry in enumerate(entries_on_page):
         start_pos = positions[idx]
         next_pos = None
@@ -356,22 +360,28 @@ def _slice_same_page_toc_entries(
         )
         if start_pos is not None:
             end_pos = next_pos if next_pos is not None else len(page_text)
-            if end_pos >= start_pos:
-                snippet = page_text[start_pos:end_pos].strip()
-                if has_child_next:
-                    # Remove standalone parent heading line when child immediately follows on same page.
-                    body_lines = snippet.splitlines()
-                    if len(body_lines) <= 1:
-                        snippet = ""
-                    else:
-                        snippet = "\n".join(body_lines[1:]).strip()
-                results.append(snippet)
-                continue
+            snippet = page_text[start_pos:end_pos].strip()
+            if has_child_next:
+                # Remove standalone parent heading line when child immediately follows on same page.
+                body_lines = snippet.splitlines()
+                snippet = "" if len(body_lines) <= 1 else "\n".join(body_lines[1:]).strip()
+            results.append(snippet)
+            continue
 
         if has_child_next:
             results.append("")
+        elif not unmatched_assigned:
+            unmatched_assigned = True
+            if first_matched_idx is None:
+                results.append(page_text.strip())
+            elif idx < first_matched_idx:
+                prefix_end = positions[first_matched_idx] or 0
+                results.append(page_text[:prefix_end].strip())
+            else:
+                # Matched entries already cover this page; avoid duplicating the full page.
+                results.append("")
         else:
-            results.append(page_text.strip())
+            results.append("")
     return results
 
 
@@ -402,8 +412,57 @@ def _build_pdf_toc_sections(
     if not entries:
         return []
 
+    # Group entries by start page and allocate disjoint page ranges in ascending page order
+    # so out-of-order / non-monotonic bookmarks never duplicate pages.
+    groups_by_page: dict[int, list[tuple[int, _TocEntry]]] = {}
+    for entry_idx, entry in enumerate(entries):
+        groups_by_page.setdefault(entry.page_num, []).append((entry_idx, entry))
+
+    sorted_pages = sorted(groups_by_page.keys())
+    entry_slices: list[tuple[str, int, int]] = [("", 1, 1)] * len(entries)
+
+    for pos, start_page in enumerate(sorted_pages):
+        next_page = (
+            sorted_pages[pos + 1] if pos + 1 < len(sorted_pages) else page_count + 1
+        )
+        end_page = max(start_page, next_page - 1)
+        group_items = groups_by_page[start_page]
+        same_page_slices = _slice_same_page_toc_entries(
+            page_texts[start_page - 1],
+            [entry for _, entry in group_items],
+        )
+        trailing_pages_text = "\n\n".join(
+            p.strip() for p in page_texts[start_page:end_page] if p.strip()
+        )
+        non_parent_indices = [
+            local_idx
+            for local_idx, (_, entry) in enumerate(group_items)
+            if not (
+                local_idx + 1 < len(group_items)
+                and group_items[local_idx + 1][1].level > entry.level
+            )
+        ]
+        trailing_owner_idx = (
+            non_parent_indices[-1] if non_parent_indices else len(group_items) - 1
+        )
+
+        for local_idx, (entry_idx, _) in enumerate(group_items):
+            content_parts = (
+                [same_page_slices[local_idx]] if same_page_slices[local_idx] else []
+            )
+            local_end = start_page
+            if local_idx == trailing_owner_idx:
+                if trailing_pages_text:
+                    content_parts.append(trailing_pages_text)
+                local_end = end_page
+            entry_slices[entry_idx] = (
+                "\n\n".join(content_parts).strip(),
+                start_page,
+                local_end,
+            )
+
     sections: list[_DraftSection] = []
-    first_page = entries[0].page_num
+    first_page = sorted_pages[0]
     if first_page > 1:
         preface = "\n\n".join(
             p.strip() for p in page_texts[: first_page - 1] if p.strip()
@@ -420,45 +479,18 @@ def _build_pdf_toc_sections(
                 )
             )
 
-    idx = 0
-    while idx < len(entries):
-        start_page = entries[idx].page_num
-        same_page_end = idx + 1
-        while (
-            same_page_end < len(entries)
-            and entries[same_page_end].page_num == start_page
-        ):
-            same_page_end += 1
-
-        group = entries[idx:same_page_end]
-        next_page = (
-            entries[same_page_end].page_num
-            if same_page_end < len(entries)
-            else page_count + 1
-        )
-        end_page = max(start_page, next_page - 1)
-        same_page_slices = _slice_same_page_toc_entries(
-            page_texts[start_page - 1], group
-        )
-        trailing_pages_text = "\n\n".join(
-            p.strip() for p in page_texts[start_page:end_page] if p.strip()
-        )
-
-        for local_idx, entry in enumerate(group):
-            content_parts = [same_page_slices[local_idx]] if same_page_slices[local_idx] else []
-            if local_idx == len(group) - 1 and trailing_pages_text:
-                content_parts.append(trailing_pages_text)
-            sections.append(
-                _DraftSection(
-                    level=entry.level,
-                    title=entry.title,
-                    source_ref=entry.source_ref,
-                    content="\n\n".join(content_parts).strip(),
-                    page_start=start_page,
-                    page_end=end_page if local_idx == len(group) - 1 else start_page,
-                )
+    for entry_idx, entry in enumerate(entries):
+        content, p_start, p_end = entry_slices[entry_idx]
+        sections.append(
+            _DraftSection(
+                level=entry.level,
+                title=entry.title,
+                source_ref=entry.source_ref,
+                content=content,
+                page_start=p_start,
+                page_end=p_end,
             )
-        idx = same_page_end
+        )
 
     return sections
 
@@ -644,10 +676,10 @@ def _split_text_into_chunks(text: str, max_chunk_chars: int) -> list[str]:
 def parse_study_document(
     filename: str,
     content: bytes,
-    *,
-    subject: str | None = None,
     max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     max_pages: int = DEFAULT_MAX_PDF_PAGES,
+    *,
+    subject: str | None = None,
     max_chunk_chars: int = DEFAULT_MAX_CHUNK_CHARS,
 ) -> ParsedDocument:
     """Parse `.pdf`, `.md`, or `.txt` study material into sections and bounded chunks."""
