@@ -6,8 +6,9 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.schedule import router as schedule_router
+from app.api.syllabus import router as syllabus_router
 from app.config import Settings, get_settings
-from app.dependencies import get_backend_store, get_llm_client
+from app.dependencies import get_backend_store, get_chunk_index, get_llm_client
 
 
 def create_app() -> FastAPI:
@@ -27,6 +28,7 @@ def create_app() -> FastAPI:
         return {"status": "ok", "model": current_settings.openai_model}
 
     application.include_router(schedule_router)
+    application.include_router(syllabus_router)
     return application
 
 

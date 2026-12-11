@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.config import get_settings
 from app.llm.client import LLMClient, OpenAICompatibleClient
+from app.rag.vector_store import LocalChunkIndex
 from app.storage.db import BackendStore
 
 
@@ -25,3 +26,11 @@ def get_backend_store() -> BackendStore:
     store = BackendStore(Path(settings.data_dir) / "classbegin.db")
     store.init_db()
     return store
+
+
+def get_chunk_index() -> LocalChunkIndex:
+    """Construct and initialize the local SQLite chunk index under `settings.data_dir`."""
+    settings = get_settings()
+    index = LocalChunkIndex(Path(settings.data_dir) / "classbegin.db")
+    index.init_db()
+    return index
