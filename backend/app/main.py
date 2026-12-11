@@ -5,18 +5,9 @@ from __future__ import annotations
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.schedule import router as schedule_router
 from app.config import Settings, get_settings
-from app.llm.client import LLMClient, OpenAICompatibleClient
-
-
-def get_llm_client() -> LLMClient:
-    """Construct the configured OpenAI-compatible LLM client."""
-    settings = get_settings()
-    return OpenAICompatibleClient(
-        base_url=settings.openai_base_url,
-        api_key=settings.openai_api_key,
-        model=settings.openai_model,
-    )
+from app.dependencies import get_llm_client
 
 
 def create_app() -> FastAPI:
@@ -35,6 +26,7 @@ def create_app() -> FastAPI:
     def health(current_settings: Settings = Depends(get_settings)) -> dict[str, str]:
         return {"status": "ok", "model": current_settings.openai_model}
 
+    application.include_router(schedule_router)
     return application
 
 
