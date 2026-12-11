@@ -15,6 +15,10 @@ from app.schemas.schedule import UsageStats
 
 T = TypeVar("T", bound=BaseModel)
 
+_UNCONFIGURED_API_KEYS: frozenset[str] = frozenset(
+    {"", "not-configured", "sk-your-api-key-here"}
+)
+
 _CODE_FENCE_RE = re.compile(
     r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$",
     re.DOTALL | re.IGNORECASE,
@@ -108,21 +112,24 @@ class OpenAICompatibleClient:
     ) -> None:
         self.base_url = base_url
         self.model = model
+        self._api_key = (api_key or "").strip()
         # Use a non-empty placeholder when api_key is unset so local initialization never raises.
         self._client = client or AsyncOpenAI(
             base_url=base_url,
-            api_key=api_key or "not-configured",
+            api_key=self._api_key or "not-configured",
         )
+
+    @property
+    def is_configured(self) -> bool:
+        """Return True when a non-placeholder API key is configured."""
+        return bool(self._api_key) and self._api_key.lower() not in _UNCONFIGURED_API_KEYS
 
     def _build_usage_stats(self, response: Any, elapsed_ms: float) -> UsageStats:
         usage = getattr(response, "usage", None)
         prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
         completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
-        total_tokens = (
-            int(getattr(usage, "total_tokens", 0) or 0)
-            if usage
-            else (prompt_tokens + completion_tokens)
-        )
+        raw_total = int(getattr(usage, "total_tokens", 0) or 0) if usage else 0
+        total_tokens = raw_total or (prompt_tokens + completion_tokens)
         model_name = getattr(response, "model", None) or self.model
         return UsageStats(
             prompt_tokens=prompt_tokens,
@@ -167,7 +174,10 @@ class OpenAICompatibleClient:
             )
 
         elapsed_ms = (time.perf_counter() - started) * 1000.0
-        raw_content = response.choices[0].message.content or ""
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            raise ValueError("LLM response returned empty choices.")
+        raw_content = choices[0].message.content or ""
         cleaned = _strip_json_fences(raw_content)
         parsed = response_model.model_validate_json(cleaned)
         return parsed, self._build_usage_stats(response, elapsed_ms)
@@ -189,8 +199,10 @@ class OpenAICompatibleClient:
         started = time.perf_counter()
         response = await self._client.chat.completions.create(**kwargs)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
-
-        message = response.choices[0].message
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            raise ValueError("LLM response returned empty choices.")
+        message = choices[0].message
         raw_tool_calls = getattr(message, "tool_calls", None) or []
         parsed_calls = [
             ToolCallDTO(

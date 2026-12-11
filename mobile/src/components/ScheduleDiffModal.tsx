@@ -78,6 +78,13 @@ function getDiffMeta(op: ScheduleDiffOp): DiffVisualMeta {
         badgeFg: '#115E59',
         accentColor: '#0F766E',
       };
+    default:
+      return {
+        label: '课表变更',
+        badgeBg: '#F1F5F9',
+        badgeFg: '#334155',
+        accentColor: '#64748B',
+      };
   }
 }
 
@@ -172,6 +179,11 @@ function buildBeforeAfterLine(op: ScheduleDiffOp): { beforeText: string | null; 
         afterText: '调整后：空节',
       };
     }
+    default:
+      return {
+        beforeText: null,
+        afterText: null,
+      };
   }
 }
 

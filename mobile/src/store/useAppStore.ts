@@ -158,6 +158,11 @@ export interface AppStoreState {
   usedInexactFallback: boolean;
 }
 
+export interface ApplyAiProposalResult {
+  snapshotId: string;
+  bellSyncWarning?: string;
+}
+
 export interface AppStoreActions {
   bootstrap(): Promise<void>;
   upsertCourse(assignment: WeeklyAssignment): Promise<void>;
@@ -176,7 +181,7 @@ export interface AppStoreActions {
   setBackendUrl(url: string): Promise<void>;
   clearOverflowWarnings(): void;
   probeAiHealth(): Promise<boolean>;
-  applyAiProposal(proposal: SchedulePlanProposal): Promise<{ snapshotId: string }>;
+  applyAiProposal(proposal: SchedulePlanProposal): Promise<ApplyAiProposalResult>;
 }
 
 export type AppStore = AppStoreState & AppStoreActions;
@@ -444,7 +449,7 @@ function createAppStoreInternal(
       }
     },
 
-    async applyAiProposal(proposal: SchedulePlanProposal): Promise<{ snapshotId: string }> {
+    async applyAiProposal(proposal: SchedulePlanProposal): Promise<ApplyAiProposalResult> {
       const proposedState = proposal?.proposedState;
       if (!proposedState || proposedState.templates.length === 0) {
         throw new Error('AI 提案缺少有效作息模板，已拒绝应用。');
@@ -466,8 +471,19 @@ function createAppStoreInternal(
       await loadScheduleIntoState(deps.scheduleRepo, set, {
         overflowWarnings: [],
       });
-      await syncQueueWithDeps(deps, get(), currentNow, set);
-      return { snapshotId: snapshot.id };
+      let bellSyncWarning: string | undefined;
+      try {
+        await syncQueueWithDeps(deps, get(), currentNow, set);
+      } catch (err: unknown) {
+        const detail =
+          err instanceof Error && err.message.trim()
+            ? `（${err.message.trim()}）`
+            : '';
+        bellSyncWarning = `课表已保存至本地，但 48 小时打铃队列刷新失败${detail}，请稍后手动刷新或检查通知权限。`;
+      }
+      return bellSyncWarning
+        ? { snapshotId: snapshot.id, bellSyncWarning }
+        : { snapshotId: snapshot.id };
     },
   }));
 }

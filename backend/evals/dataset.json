@@ -240,7 +240,8 @@
       "expect_repair": false,
       "min_assignments": 8,
       "expected_class_min": 45,
-      "expected_break_min": 10
+      "expected_break_min": 10,
+      "expected_day_of_week": 2
     }
   },
   {
@@ -299,7 +300,8 @@
       "expect_repair": false,
       "min_assignments": 4,
       "expected_class_min": 90,
-      "expected_break_min": 15
+      "expected_break_min": 15,
+      "expected_day_of_week": 6
     }
   },
   {
@@ -577,6 +579,7 @@
       "max_repair_attempts": 3,
       "expected_class_min": 65,
       "expected_break_min": 15,
+      "expected_day_of_week": 5,
       "min_assignments": 3
     }
   },

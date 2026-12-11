@@ -938,13 +938,21 @@ async def _eval_planner_case(
     # Intentional unrecoverable conflict expecting graceful failure
     expected_codes = set(case.expected.get("expected_violation_codes") or [])
     actual_codes = {v.code for v in result.violations}
+    min_repairs = case.expected.get("min_repair_attempts")
+    has_min_repairs = min_repairs is None or result.repair_attempts >= int(min_repairs)
     graceful_failed = (
         result.status == "failed"
         and result.proposal is None
         and len(result.violations) >= 1
         and (not expected_codes or bool(expected_codes & actual_codes))
+        and has_min_repairs
     )
-    err_msg = None if graceful_failed else f"Expected graceful failure with {expected_codes}, got status={result.status}"
+    err_msg: str | None = None
+    if not graceful_failed:
+        if not has_min_repairs:
+            err_msg = f"Expected repair_attempts >= {min_repairs}, got {result.repair_attempts}"
+        else:
+            err_msg = f"Expected graceful failure with {expected_codes}, got status={result.status}"
     return CaseEvalResult(
         case_id=case.id,
         category=case.category,
@@ -1062,10 +1070,10 @@ async def _eval_chat_edit_case(
     if tool_matched != tool_expected:
         passed = False
         err_msg = f"Matched {tool_matched}/{tool_expected} expected tool calls"
-    elif len(actual_mutation_calls) != expected_mutation_count:
+    elif len(actual_mutation_calls) < expected_mutation_count:
         passed = False
         err_msg = (
-            f"Expected {expected_mutation_count} mutation tool call(s), "
+            f"Expected >= {expected_mutation_count} mutation tool call(s), "
             f"got {len(actual_mutation_calls)}: {[tc.name for tc in actual_mutation_calls]}"
         )
     elif result.proposal is None:

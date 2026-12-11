@@ -61,6 +61,10 @@ def _merge_weighted_terms(
 
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    if len(vec_a) != len(vec_b):
+        raise ValueError(
+            f"Embedding vector dimensions must match, got {len(vec_a)} and {len(vec_b)}."
+        )
     dot = sum(a * b for a, b in zip(vec_a, vec_b))
     norm_a = math.sqrt(sum(a * a for a in vec_a))
     norm_b = math.sqrt(sum(b * b for b in vec_b))
@@ -234,7 +238,7 @@ class LocalChunkIndex:
             return []
 
         query_terms = _tokenize_weighted(query)
-        if not query_terms:
+        if not query_terms and self._embed_fn is None:
             return []
 
         doc_terms_list = [
@@ -261,7 +265,7 @@ class LocalChunkIndex:
             if tf > 0.0
         }
         query_norm = math.sqrt(sum(val * val for val in query_vec.values()))
-        if query_norm == 0.0:
+        if query_norm == 0.0 and self._embed_fn is None:
             return []
 
         embed_scores: list[float] | None = None
@@ -282,7 +286,7 @@ class LocalChunkIndex:
                 if tf > 0.0
             }
             chunk_norm = math.sqrt(sum(val * val for val in chunk_vec.values()))
-            if chunk_norm == 0.0:
+            if chunk_norm == 0.0 or query_norm == 0.0:
                 lexical_score = 0.0
             else:
                 dot = sum(

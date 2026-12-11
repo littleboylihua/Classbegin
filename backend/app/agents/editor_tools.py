@@ -426,7 +426,9 @@ def execute_editor_tool(
         if unexpected:
             raise TypeError(f"Unexpected argument(s) for {name}: {unexpected}")
         payload = handler(args, sandbox, store)
-    except (ValueError, KeyError, TypeError) as exc:
+    except KeyError as exc:
+        return {"ok": False, "error": f"Missing required argument: {exc}"}
+    except (ValueError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}
 
     return {"ok": True, **payload}

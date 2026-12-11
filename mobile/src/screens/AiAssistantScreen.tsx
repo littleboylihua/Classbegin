@@ -127,6 +127,7 @@ export function AiAssistantScreen(): React.JSX.Element {
   const [subView, setSubView] = useState<SubViewKey>('chat');
   const [isProbing, setIsProbing] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [warningBanner, setWarningBanner] = useState<string | null>(null);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
 
   // Chat / Planner SSE state
@@ -200,6 +201,7 @@ export function AiAssistantScreen(): React.JSX.Element {
     }
     setIsProbing(true);
     setErrorBanner(null);
+    setWarningBanner(null);
     try {
       const ok = await probeAiHealth();
       if (mountedRef.current && ok) {
@@ -287,6 +289,7 @@ export function AiAssistantScreen(): React.JSX.Element {
 
     const targetUrl = backendUrl;
     setErrorBanner(null);
+    setWarningBanner(null);
     setNoticeBanner(null);
     setIsStreaming(true);
     setStreamStatusLines([]);
@@ -417,11 +420,21 @@ export function AiAssistantScreen(): React.JSX.Element {
 
     const targetUrl = backendUrl;
     setErrorBanner(null);
+    setWarningBanner(null);
     setNoticeBanner(null);
     setIsUploadingSyllabus(true);
     try {
+      const rawFilename = filenameInput.trim() || 'study_outline.md';
+      const lowerFilename = rawFilename.toLowerCase();
+      const normalizedFilename =
+        lowerFilename.endsWith('.md') ||
+        lowerFilename.endsWith('.markdown') ||
+        lowerFilename.endsWith('.txt')
+          ? rawFilename
+          : `${rawFilename}.md`;
+
       const uploaded = await uploadSyllabusText(targetUrl, {
-        filename: filenameInput.trim() || 'study_outline.md',
+        filename: normalizedFilename,
         content,
         subject: subjectInput.trim() || undefined,
         lessonMinutes: 50,
@@ -500,6 +513,7 @@ export function AiAssistantScreen(): React.JSX.Element {
     }
     const targetUrl = backendUrl;
     setErrorBanner(null);
+    setWarningBanner(null);
     setNoticeBanner(null);
     setIsLoadingReflection(true);
     try {
@@ -532,10 +546,15 @@ export function AiAssistantScreen(): React.JSX.Element {
     if (isApplyingProposal) {
       return;
     }
+    const targetUrl = backendUrl;
+    const wasAiOnline = aiOnline;
+    const currentSyllabusSnapshot = syllabusItems;
     setModalError(null);
+    setErrorBanner(null);
+    setWarningBanner(null);
     setIsApplyingProposal(true);
     try {
-      await applyAiProposal(proposal);
+      const applyResult = await applyAiProposal(proposal);
       if (!mountedRef.current) {
         return;
       }
@@ -546,7 +565,50 @@ export function AiAssistantScreen(): React.JSX.Element {
         );
       }
       setPreviewTarget(null);
-      setNoticeBanner('已保存「AI 修改前自动备份」，新课表与 48 小时打铃队列已更新。');
+      if (applyResult.bellSyncWarning) {
+        setNoticeBanner(null);
+        setWarningBanner(applyResult.bellSyncWarning);
+      } else {
+        setNoticeBanner('已保存「AI 修改前自动备份」，新课表与 48 小时打铃队列已更新。');
+      }
+      setIsApplyingProposal(false);
+
+      const referencedIds = Array.from(new Set(proposal.referencedSyllabusItemIds));
+      if (
+        wasAiOnline &&
+        latestBackendUrlRef.current === targetUrl &&
+        referencedIds.length > 0
+      ) {
+        const pendingIds = referencedIds.filter((id) =>
+          currentSyllabusSnapshot.some(
+            (item) => item.id === id && item.status === 'pending',
+          ),
+        );
+        if (pendingIds.length > 0) {
+          const results = await Promise.allSettled(
+            pendingIds.map((id) =>
+              updateSyllabusItemStatus(targetUrl, id, 'scheduled'),
+            ),
+          );
+          if (!mountedRef.current || latestBackendUrlRef.current !== targetUrl) {
+            return;
+          }
+          const updatedById = new Map<string, SyllabusItem>();
+          for (const res of results) {
+            if (res.status === 'fulfilled') {
+              updatedById.set(res.value.id, res.value);
+            }
+          }
+          if (updatedById.size > 0) {
+            setSyllabusItems((prev) =>
+              prev.map((item) => updatedById.get(item.id) ?? item),
+            );
+            setSelectedSyllabusIds((prev) =>
+              prev.filter((id) => !updatedById.has(id)),
+            );
+          }
+        }
+      }
     } catch (err: unknown) {
       if (mountedRef.current) {
         setModalError(err instanceof Error ? err.message : '应用提案失败，本地课表未被修改');
@@ -563,6 +625,7 @@ export function AiAssistantScreen(): React.JSX.Element {
       return;
     }
     setErrorBanner(null);
+    setWarningBanner(null);
     setNoticeBanner(null);
     setIsUndoing(true);
     try {
@@ -660,6 +723,15 @@ export function AiAssistantScreen(): React.JSX.Element {
               <Text style={styles.errorBannerText}>{errorBanner}</Text>
               <Pressable style={styles.bannerDismissBtn} onPress={() => setErrorBanner(null)}>
                 <Text style={styles.bannerDismissText}>关闭</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {warningBanner ? (
+            <View style={styles.warningBanner}>
+              <Text style={styles.warningBannerText}>{warningBanner}</Text>
+              <Pressable style={styles.warningDismissBtn} onPress={() => setWarningBanner(null)}>
+                <Text style={styles.warningDismissText}>知道了</Text>
               </Pressable>
             </View>
           ) : null}
@@ -1312,6 +1384,36 @@ const styles = StyleSheet.create({
   },
   bannerDismissText: {
     color: '#991B1B',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  warningBanner: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  warningBannerText: {
+    flex: 1,
+    color: '#92400E',
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  warningDismissBtn: {
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  warningDismissText: {
+    color: '#92400E',
     fontSize: 11,
     fontWeight: '700',
   },

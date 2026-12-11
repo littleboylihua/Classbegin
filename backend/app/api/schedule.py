@@ -22,11 +22,18 @@ class GenerateScheduleRequest(BaseModel):
     """Request payload for LangGraph Plan -> Verify -> Repair SSE generation."""
 
     state: ScheduleStateDTO
-    goal: str
+    goal: str = Field(min_length=1)
     syllabus_items: list[SyllabusItemDTO] = Field(default_factory=list)
     protected_groups: list[str] | None = None
-    target_daily_lessons: int | None = None
-    max_retries: int = Field(default=3, ge=0, le=5)
+    target_daily_lessons: int | None = Field(default=None, ge=1)
+    max_retries: int = Field(default=3, ge=0, le=3)
+
+    @field_validator("goal")
+    @classmethod
+    def _reject_blank_goal(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Field must not be blank.")
+        return value
 
 
 class ChatEditRequest(BaseModel):

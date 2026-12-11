@@ -747,3 +747,35 @@ def test_upload_failure_cleans_up_orphaned_chunks(tmp_path: Path, monkeypatch: p
         app.dependency_overrides.clear()
         store.close()
         chunk_index.close()
+
+
+def test_vector_store_cosine_length_validation_and_embed_only_query():
+    from app.rag.vector_store import _cosine_similarity
+
+    with pytest.raises(ValueError, match="dimensions must match"):
+        _cosine_similarity([1.0, 0.0], [1.0, 0.0, 0.0])
+
+    md = (
+        "# 第1章 微积分\n"
+        "利用极限与连续性求解复杂数学分析题目。\n"
+        "# 第2章 线性代数\n"
+        "矩阵特征值与向量空间正交分解。\n"
+    ).encode("utf-8")
+    parsed = parse_study_document("math.md", md, subject="数学")
+
+    def _semantic_embed(texts: list[str]) -> list[list[float]]:
+        vecs: list[list[float]] = []
+        for t in texts:
+            if "矩阵" in t or t.strip() == "+++":
+                vecs.append([0.0, 1.0])
+            else:
+                vecs.append([1.0, 0.0])
+        return vecs
+
+    idx = LocalChunkIndex(":memory:", embed_fn=_semantic_embed)
+    idx.index_document(parsed)
+    # Query '+++' produces zero lexical tokens, yet embed_fn still retrieves Chapter 2
+    hits = idx.search(parsed.document_id, "+++", top_k=1)
+    assert len(hits) == 1
+    assert hits[0].source_ref == "第2章 线性代数"
+    idx.close()

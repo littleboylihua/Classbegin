@@ -7,8 +7,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from pydantic import BaseModel
 
 from app.config import Settings, get_settings
-from app.dependencies import get_backend_store, get_chunk_index, get_llm_client
-from app.llm.client import LLMClient, OpenAICompatibleClient
+from app.dependencies import (
+    get_backend_store,
+    get_chunk_index,
+    get_llm_client,
+    resolve_effective_llm_client,
+)
+from app.llm.client import LLMClient
 from app.rag.decomposer import decompose_to_backlog
 from app.rag.parser import (
     DocumentTooLargeError,
@@ -76,15 +81,6 @@ async def _read_bounded_upload(file: UploadFile, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def _resolve_effective_llm_client(llm_client: LLMClient | None) -> LLMClient | None:
-    """Use deterministic offline decomposition when OpenAI API key is unconfigured."""
-    if isinstance(llm_client, OpenAICompatibleClient):
-        sdk_client = getattr(llm_client, "_client", None)
-        if getattr(sdk_client, "api_key", None) == "not-configured":
-            return None
-    return llm_client
-
-
 @router.post("/upload", response_model=SyllabusUploadResponse)
 async def upload_syllabus(
     file: UploadFile = File(...),
@@ -116,7 +112,7 @@ async def upload_syllabus(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     chunk_count = await anyio.to_thread.run_sync(chunk_index.index_document, parsed)
-    effective_llm = _resolve_effective_llm_client(llm_client)
+    effective_llm = resolve_effective_llm_client(llm_client)
     try:
         backlog_items, usage = await decompose_to_backlog(
             parsed,

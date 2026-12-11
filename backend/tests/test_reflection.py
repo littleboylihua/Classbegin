@@ -442,3 +442,55 @@ async def test_generate_weekly_reflection_drops_invalid_adjustment_proposal() ->
     assert resp.metrics.worst_slot_index == 4
     assert resp.summary == invalid_draft.summary
     assert resp.adjustment_proposal is None
+
+
+@pytest.mark.asyncio
+async def test_reflection_offline_same_best_worst_slot_and_deleted_optional_nap_routine() -> None:
+    state = create_default_schedule_state()
+    # Delete optional nap routine from state
+    state.blocks_by_template_id["tpl_default_weekday"] = [
+        b
+        for b in state.blocks_by_template_id["tpl_default_weekday"]
+        if b.section_group != "nap"
+    ]
+    state.assignments = [
+        WeeklyAssignmentDTO(
+            id="asg_mon_1",
+            day_of_week=1,
+            slot_index=1,
+            subject="高等数学",
+        ),
+        WeeklyAssignmentDTO(
+            id="asg_mon_2",
+            day_of_week=1,
+            slot_index=2,
+            subject="大学英语",
+        ),
+    ]
+    # All 3 logs on slot 1 -> best_slot_index == worst_slot_index == 1
+    same_slot_logs = [
+        _make_log(1, date_str="2026-12-07", day_of_week=1, slot_index=1, completion_status="completed"),
+        _make_log(2, date_str="2026-12-08", day_of_week=2, slot_index=1, completion_status="completed"),
+        _make_log(3, date_str="2026-12-09", day_of_week=3, slot_index=1, completion_status="missed", checked_in_at=None),
+    ]
+
+    offline_resp = await generate_weekly_reflection(same_slot_logs, state, llm_client=None)
+    assert offline_resp.metrics.best_slot_index == 1
+    assert offline_resp.metrics.worst_slot_index == 1
+    assert not any("表现最佳节次为第 1 节，需重点关注第 1 节" in ins for ins in offline_resp.insights)
+
+    # With optional nap deleted, a valid swap proposal must still pass verification and be returned
+    draft = LLMReflectionDraft(
+        summary="优化周一课程顺序",
+        insights=["已汇总本周打卡记录。"],
+        recommended_actions=["对调周一第1节与第2节。"],
+        adjustment_draft=ReflectionAdjustmentDraft(
+            summary="对调第1节和第2节",
+            reasoning="调整节奏",
+            course_swaps=[PlannedCourseSwap(day_a=1, slot_a=1, day_b=1, slot_b=2)],
+        ),
+    )
+    mock_llm = RecordingMockLLMClient(response=draft)
+    online_resp = await generate_weekly_reflection(same_slot_logs, state, llm_client=mock_llm)
+    assert online_resp.adjustment_proposal is not None
+    assert len(online_resp.adjustment_proposal.diff_ops) == 1

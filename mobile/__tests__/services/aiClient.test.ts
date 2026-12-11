@@ -5,7 +5,9 @@ import { ScheduleRepository, ScheduleSnapshotPayload } from '../../src/data/sche
 import { createDefaultScheduleBundle } from '../../src/domain/defaultSchedule';
 import { AttendanceLog, BellEvent, TimeBlock } from '../../src/domain/types';
 import {
+  buildMultipartFormBody,
   createSseEventParser,
+  createUtf8StreamDecoder,
   deserializePlanProposalFromBackend,
   deserializeScheduleStateFromBackend,
   fetchSyllabus,
@@ -998,5 +1000,166 @@ describe('useAppStore AI integration (Review Focus #5a & #5b)', () => {
 
     expect(store.getState().aiOnline).toBe(false);
     expect(store.getState().aiModel).toBeNull();
+  });
+
+  it('returns { snapshotId, bellSyncWarning } without rejecting when post-SQLite bell sync fails', async () => {
+    const fixedNow = new Date(2026, 11, 14, 6, 30, 0, 0);
+    let failBellSync = false;
+    const store = createAppStore({
+      scheduleRepo,
+      attendanceRepo,
+      syncBells: async (events: BellEvent[]) => {
+        if (failBellSync) {
+          throw new Error('Notification permission revoked');
+        }
+        syncedBatches.push(events);
+        return { cancelledCount: 0, scheduledCount: events.length };
+      },
+      now: () => fixedNow,
+    });
+
+    await store.getState().bootstrap();
+    await store.getState().upsertCourse({
+      id: 'asg_initial',
+      dayOfWeek: 1,
+      slotIndex: 1,
+      subject: '原定数学',
+      taskDetail: null,
+      syllabusItemId: null,
+      sourceRef: null,
+      colorHex: '#2563EB',
+    });
+
+    const proposal: SchedulePlanProposal = {
+      proposalId: 'prop_bell_warn',
+      summary: '更换周一第1节为物理',
+      reasoning: '测试 SQLite 提交后打铃刷新失败容错',
+      diffOps: [],
+      proposedState: {
+        templates: store.getState().templates,
+        blocksByTemplateId: store.getState().blocksByTemplateId,
+        weekdayMap: store.getState().weekdayMap,
+        assignments: [
+          {
+            id: 'asg_new_phys',
+            dayOfWeek: 1,
+            slotIndex: 1,
+            subject: '大学物理',
+            taskDetail: '刚体力学',
+            syllabusItemId: 'syl_phys_1',
+            sourceRef: '第2章',
+            colorHex: '#0F766E',
+          },
+        ],
+      },
+      referencedSyllabusItemIds: ['syl_phys_1'],
+      repairAttempts: 0,
+    };
+
+    failBellSync = true;
+    const result = await store.getState().applyAiProposal(proposal);
+    expect(result.snapshotId).toBeTruthy();
+    expect(result.bellSyncWarning).toBeTruthy();
+    expect(result.bellSyncWarning).toContain('Notification permission revoked');
+
+    // SQLite & store state WERE committed atomically despite bell sync failure
+    const afterDb = await scheduleRepo.getFullState();
+    expect(afterDb.snapshots).toHaveLength(1);
+    expect(afterDb.snapshots[0].id).toBe(result.snapshotId);
+    expect(afterDb.assignments).toHaveLength(1);
+    expect(afterDb.assignments[0].subject).toBe('大学物理');
+    expect(store.getState().assignments[0].subject).toBe('大学物理');
+
+    // Recovery & undo still work cleanly once bell sync is healthy again
+    failBellSync = false;
+    const undone = await store.getState().undoLastSnapshot();
+    expect(undone).toBe(true);
+    expect(store.getState().assignments[0].subject).toBe('原定数学');
+  });
+});
+
+describe('createUtf8StreamDecoder and multipart boundary hardening', () => {
+  it('decodes multi-byte Chinese UTF-8 characters split across chunk boundaries without stack overflow', async () => {
+    const sample = '高等数学：极限与连续 🎯 考研冲刺（周三早读）';
+    const encoded = new TextEncoder().encode(sample);
+    const decoder = createUtf8StreamDecoder();
+
+    // Feed 1 byte at a time so every 3-byte Chinese char and 4-byte emoji splits across calls
+    let decoded = '';
+    for (let i = 0; i < encoded.length; i += 1) {
+      decoded += decoder.decode(encoded.subarray(i, i + 1), { stream: true });
+    }
+    decoded += decoder.decode();
+    expect(decoded).toBe(sample);
+
+    // Large payload (> 150KB) must decode cleanly without Function.prototype.apply stack overflow
+    const bigBytes = new Uint8Array(160_000).fill(0x61); // 'a'
+    const bigDecoded = createUtf8StreamDecoder().decode(bigBytes);
+    expect(bigDecoded.length).toBe(160_000);
+
+    // Verify streamGenerateSchedule SSE fallback when TextDecoder is absent in runtime
+    const originalTextDecoder = globalThis.TextDecoder;
+    const sseText =
+      `event: stage\ndata: ${JSON.stringify({
+        event: 'stage',
+        stage: 'plan',
+        repair_attempts: 0,
+        violations: [],
+        proposal: null,
+        message: '正在分析中文课表约束',
+      })}\n\n`;
+    const sseBytes = new TextEncoder().encode(sseText);
+    const splitByteStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Split directly inside multi-byte Chinese UTF-8 characters
+        const cut1 = sseBytes.indexOf(0xe6) + 1; // middle of a 3-byte CJK char
+        const cut2 = cut1 + 2;
+        controller.enqueue(sseBytes.subarray(0, cut1));
+        controller.enqueue(sseBytes.subarray(cut1, cut2));
+        controller.enqueue(sseBytes.subarray(cut2));
+        controller.close();
+      },
+    });
+
+    (globalThis as { TextDecoder?: typeof TextDecoder }).TextDecoder = undefined;
+    try {
+      const events: PlannerStreamEvent[] = [];
+      const state = buildSampleScheduleState();
+      await streamGenerateSchedule(
+        'http://127.0.0.1:8000',
+        { state, goal: '测试无TextDecoder流式中文解码' },
+        (ev) => events.push(ev),
+        {
+          fetchImpl: async () =>
+            ({
+              ok: true,
+              status: 200,
+              body: splitByteStream,
+            }) as unknown as Response,
+        },
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0].message).toBe('正在分析中文课表约束');
+    } finally {
+      (globalThis as { TextDecoder?: typeof TextDecoder }).TextDecoder = originalTextDecoder;
+    }
+  });
+
+  it('guards multipart boundaries against subject and filename collisions and treats .markdown as text/markdown', () => {
+    const baseBoundary = buildMultipartFormBody({
+      filename: 'plain.txt',
+      content: 'hello',
+      lessonMinutes: 50,
+    }).boundary;
+
+    const hardened = buildMultipartFormBody({
+      filename: `notes_${baseBoundary}.markdown`,
+      content: `body_${baseBoundary}`,
+      subject: `subj_${baseBoundary}`,
+      lessonMinutes: 50,
+    });
+    expect(hardened.boundary).not.toBe(baseBoundary);
+    expect(hardened.boundary.startsWith(baseBoundary)).toBe(true);
+    expect(hardened.body).toContain('Content-Type: text/markdown; charset=utf-8');
   });
 });

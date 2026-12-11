@@ -437,3 +437,100 @@ async def test_live_mode_reuses_and_closes_one_client_per_model(monkeypatch: pyt
     assert all(c.calls == 6 for c in created_clients)
     assert all(c.closed is True for c in created_clients)
 
+
+@pytest.mark.asyncio
+async def test_rep06_min_repair_attempts_and_self_corrected_chat_edit_eval():
+    from app.llm.client import ToolCallDTO, ToolTurnResponse
+    from app.schemas.schedule import UsageStats
+    from evals.runner import evaluate_single_case, load_dataset
+
+    cases = {c.id: c for c in load_dataset()}
+
+    # rep_06 expects min_repair_attempts=3; with max_retries=1 it only attempts 1 repair -> must fail
+    rep06_short = cases["rep_06"].model_copy(
+        update={
+            "constraints": {**cases["rep_06"].constraints, "max_retries": 1},
+        }
+    )
+    short_res = await evaluate_single_case(
+        rep06_short,
+        mode="mock",
+        model_name="mock-baseline",
+    )
+    assert short_res.repair_attempts == 1
+    assert short_res.passed is False
+    assert "repair_attempts >= 3" in (short_res.error or "")
+
+    # rep_06 with full max_retries=3 hits repair_attempts=3 and passes
+    full_res = await evaluate_single_case(
+        cases["rep_06"],
+        mode="mock",
+        model_name="mock-baseline",
+    )
+    assert full_res.repair_attempts == 3
+    assert full_res.passed is True
+
+    # Self-corrected chat_edit mutation call (invalid first attempt + valid retry) must pass
+    class SelfCorrectingChatLLM:
+        def __init__(self) -> None:
+            self._idx = 0
+
+        async def complete_structured(self, messages, response_model, temperature=0.2):
+            raise NotImplementedError
+
+        async def complete_with_tools(self, messages, tools, temperature=0.2):
+            self._idx += 1
+            if self._idx == 1:
+                return (
+                    ToolTurnResponse(
+                        tool_calls=[
+                            ToolCallDTO(
+                                id="tc_bad",
+                                name="update_time_block",
+                                arguments={
+                                    "day_of_week": 3,
+                                    "block_id": "blk_nonexistent",
+                                    "start_min": 465,
+                                    "end_min": 490,
+                                    "scope": "day_only",
+                                },
+                            )
+                        ]
+                    ),
+                    UsageStats(prompt_tokens=50, completion_tokens=10, total_tokens=60),
+                )
+            if self._idx == 2:
+                return (
+                    ToolTurnResponse(
+                        tool_calls=[
+                            ToolCallDTO(
+                                id="tc_good",
+                                name="update_time_block",
+                                arguments={
+                                    "day_of_week": 3,
+                                    "block_id": "blk_morning_read",
+                                    "start_min": 465,
+                                    "end_min": 490,
+                                    "scope": "day_only",
+                                },
+                            )
+                        ]
+                    ),
+                    UsageStats(prompt_tokens=60, completion_tokens=10, total_tokens=70),
+                )
+            return (
+                ToolTurnResponse(content="已将周三早读调整为 07:45-08:10。"),
+                UsageStats(prompt_tokens=70, completion_tokens=10, total_tokens=80),
+            )
+
+    scope01_res = await evaluate_single_case(
+        cases["scope_01"],
+        mode="mock",
+        model_name="self-correct-model",
+        llm_client=SelfCorrectingChatLLM(),
+    )
+    assert scope01_res.passed is True
+    assert scope01_res.tool_expected == 1
+    assert scope01_res.tool_matched == 1
+
+

@@ -429,10 +429,26 @@ def test_post_schedule_generate_sse_endpoint_streams_error_on_exhaustion_and_val
         invalid_req = {
             "state": initial_state.model_dump(),
             "goal": "测试越界重试上限",
-            "max_retries": 6,
+            "max_retries": 4,
         }
         bad_resp = client.post("/api/v1/schedule/generate", json=invalid_req)
         assert bad_resp.status_code == 422
+
+        blank_goal_resp = client.post(
+            "/api/v1/schedule/generate",
+            json={"state": initial_state.model_dump(), "goal": "   "},
+        )
+        assert blank_goal_resp.status_code == 422
+
+        bad_target_resp = client.post(
+            "/api/v1/schedule/generate",
+            json={
+                "state": initial_state.model_dump(),
+                "goal": "安排课表",
+                "target_daily_lessons": 0,
+            },
+        )
+        assert bad_target_resp.status_code == 422
 
         payload = {
             "state": initial_state.model_dump(),

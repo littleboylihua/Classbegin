@@ -787,6 +787,96 @@ async function extractErrorDetail(response: Response): Promise<string> {
   }
 }
 
+export interface Utf8StreamDecoder {
+  decode: (bytes?: Uint8Array, options?: { stream?: boolean }) => string;
+  flush: () => string;
+}
+
+/**
+ * Stateful RFC 3629 UTF-8 streaming decoder that handles multi-byte sequences
+ * split across arbitrary chunks without Function.prototype.apply spread limits.
+ */
+export function createUtf8StreamDecoder(): Utf8StreamDecoder {
+  let pendingCodePoint = 0;
+  let bytesRemaining = 0;
+  let minCodePoint = 0;
+
+  const appendCodePoint = (out: string, cp: number): string => {
+    if (cp <= 0xffff) {
+      return out + String.fromCharCode(cp);
+    }
+    const offset = cp - 0x10000;
+    return (
+      out +
+      String.fromCharCode(0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff))
+    );
+  };
+
+  const flush = (): string => {
+    if (bytesRemaining > 0) {
+      pendingCodePoint = 0;
+      bytesRemaining = 0;
+      minCodePoint = 0;
+      return '\uFFFD';
+    }
+    return '';
+  };
+
+  const decode = (bytes?: Uint8Array, options?: { stream?: boolean }): string => {
+    let out = '';
+    if (bytes && bytes.length > 0) {
+      for (let i = 0; i < bytes.length; i += 1) {
+        const byte = bytes[i];
+        if (bytesRemaining === 0) {
+          if (byte <= 0x7f) {
+            out += String.fromCharCode(byte);
+          } else if (byte >= 0xc2 && byte <= 0xdf) {
+            pendingCodePoint = byte & 0x1f;
+            bytesRemaining = 1;
+            minCodePoint = 0x80;
+          } else if (byte >= 0xe0 && byte <= 0xef) {
+            pendingCodePoint = byte & 0x0f;
+            bytesRemaining = 2;
+            minCodePoint = 0x800;
+          } else if (byte >= 0xf0 && byte <= 0xf4) {
+            pendingCodePoint = byte & 0x07;
+            bytesRemaining = 3;
+            minCodePoint = 0x10000;
+          } else {
+            out += '\uFFFD';
+          }
+        } else if ((byte & 0xc0) !== 0x80) {
+          out += '\uFFFD';
+          pendingCodePoint = 0;
+          bytesRemaining = 0;
+          minCodePoint = 0;
+          i -= 1;
+        } else {
+          pendingCodePoint = (pendingCodePoint << 6) | (byte & 0x3f);
+          bytesRemaining -= 1;
+          if (bytesRemaining === 0) {
+            const cp = pendingCodePoint;
+            const minCp = minCodePoint;
+            pendingCodePoint = 0;
+            minCodePoint = 0;
+            if (cp < minCp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+              out += '\uFFFD';
+            } else {
+              out = appendCodePoint(out, cp);
+            }
+          }
+        }
+      }
+    }
+    if (!options?.stream) {
+      out += flush();
+    }
+    return out;
+  };
+
+  return { decode, flush };
+}
+
 async function consumeSseResponse(
   response: Response,
   onEvent: (eventName: string, dataText: string) => void,
@@ -803,7 +893,10 @@ async function consumeSseResponse(
 
   if (body && typeof body.getReader === 'function') {
     const reader = body.getReader();
-    const decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+    const decoder =
+      typeof TextDecoder !== 'undefined'
+        ? new TextDecoder('utf-8')
+        : createUtf8StreamDecoder();
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -811,17 +904,13 @@ async function consumeSseResponse(
           break;
         }
         if (value) {
-          const textChunk = decoder
-            ? decoder.decode(value, { stream: true })
-            : String.fromCharCode(...Array.from(value));
+          const textChunk = decoder.decode(value, { stream: true });
           parser.feed(textChunk);
         }
       }
-      if (decoder) {
-        const tail = decoder.decode();
-        if (tail) {
-          parser.feed(tail);
-        }
+      const tail = decoder.decode();
+      if (tail) {
+        parser.feed(tail);
       }
       parser.finish();
       return;
@@ -1105,20 +1194,27 @@ export async function fetchSyllabus(
   return { documents, items };
 }
 
-function buildMultipartFormBody(fields: {
+export function buildMultipartFormBody(fields: {
   filename: string;
   content: string;
   subject?: string;
   lessonMinutes: number;
 }): { boundary: string; body: string } {
+  const safeFilename = fields.filename.replace(/[\r\n"]/g, '_').trim() || 'study_outline.md';
   let boundary = `----ClassBeginBoundary${Date.now().toString(36)}`;
-  while (fields.content.includes(boundary)) {
+  while (
+    fields.content.includes(boundary) ||
+    fields.filename.includes(boundary) ||
+    safeFilename.includes(boundary) ||
+    (fields.subject ? fields.subject.includes(boundary) : false)
+  ) {
     boundary += 'x';
   }
-  const safeFilename = fields.filename.replace(/[\r\n"]/g, '_').trim() || 'study_outline.md';
-  const contentType = safeFilename.toLowerCase().endsWith('.md')
-    ? 'text/markdown; charset=utf-8'
-    : 'text/plain; charset=utf-8';
+  const lowerFilename = safeFilename.toLowerCase();
+  const contentType =
+    lowerFilename.endsWith('.md') || lowerFilename.endsWith('.markdown')
+      ? 'text/markdown; charset=utf-8'
+      : 'text/plain; charset=utf-8';
 
   const parts: string[] = [
     `--${boundary}\r\n` +

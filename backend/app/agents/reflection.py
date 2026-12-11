@@ -359,7 +359,12 @@ def _apply_adjustment_draft(
     if adjustment is None or not _has_adjustment_mutations(adjustment):
         return None
 
-    protected = set(DEFAULT_PROTECTED_GROUPS)
+    present_groups = {
+        block.section_group
+        for blocks in state.blocks_by_template_id.values()
+        for block in blocks
+    }
+    protected = set(DEFAULT_PROTECTED_GROUPS) & present_groups
     sandbox = ScheduleSandbox(state)
     try:
         for upd in adjustment.time_block_updates:
@@ -444,7 +449,11 @@ async def generate_weekly_reflection(
             ),
             insights=[
                 f"表现最佳节次为第 {metrics.best_slot_index} 节，需重点关注第 {metrics.worst_slot_index} 节。"
-                if metrics.worst_slot_index is not None and metrics.best_slot_index is not None
+                if (
+                    metrics.worst_slot_index is not None
+                    and metrics.best_slot_index is not None
+                    and metrics.best_slot_index != metrics.worst_slot_index
+                )
                 else "已完成本周基础出勤数据汇总。"
             ],
             recommended_actions=[

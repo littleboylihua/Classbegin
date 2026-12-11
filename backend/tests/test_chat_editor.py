@@ -329,6 +329,7 @@ def test_editor_tools_schema_and_execution_against_sandbox_and_store():
 
     missing_arg = execute_editor_tool("clear_slot", {"day_of_week": 1}, sandbox)
     assert missing_arg["ok"] is False
+    assert missing_arg["error"].startswith("Missing required argument:")
 
     assert initial == frozen
 
@@ -981,3 +982,46 @@ async def test_chat_editor_pulls_syllabus_tasks_and_links_referenced_item_ids(
     assert proposal is not None
     assert proposal.referenced_syllabus_item_ids == ["syl-limit-1"]
     assert proposal.proposed_state.assignments[0].syllabus_item_id == "syl-limit-1"
+
+
+@pytest.mark.asyncio
+async def test_chat_editor_does_not_leak_tool_turn_narration_and_strips_session_id():
+    store = BackendStore(":memory:")
+    store.save_chat_message("  sess-padded  ", "user", "hi")
+    assert store.get_chat_history("sess-padded") == [{"role": "user", "content": "hi"}]
+    assert store.get_chat_history("  sess-padded ") == [{"role": "user", "content": "hi"}]
+    assert store.get_chat_history("   ") == []
+
+    narration_llm = ScriptedToolMockLLMClient(
+        [
+            (
+                ToolTurnResponse(
+                    content="让我先尝试在周三第1节安排数学课…",
+                    tool_calls=[
+                        ToolCallDTO(
+                            id="call_assign_narr",
+                            name="assign_course",
+                            arguments={"day_of_week": 3, "slot_index": 1, "subject": "高等数学"},
+                        )
+                    ],
+                ),
+                UsageStats(prompt_tokens=60, completion_tokens=15, total_tokens=75, model="mock"),
+            ),
+            (
+                ToolTurnResponse(content="", tool_calls=[]),
+                UsageStats(prompt_tokens=80, completion_tokens=5, total_tokens=85, model="mock"),
+            ),
+        ]
+    )
+
+    result = await execute_chat_edit(
+        session_id="sess-no-leak",
+        user_message="周三第1节排高数",
+        state=create_default_schedule_state(),
+        llm_client=narration_llm,
+        store=store,
+    )
+    assert result.proposal is not None
+    assert "让我先尝试" not in result.reply
+    assert "高等数学" in result.reply
+    store.close()

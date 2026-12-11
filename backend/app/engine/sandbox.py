@@ -625,11 +625,11 @@ class ScheduleSandbox:
     def clear_slot(self, day_of_week: int, slot_index: int) -> dict[str, Any]:
         """Remove an assignment at (day_of_week, slot_index) if present."""
         _validate_day_of_week(day_of_week)
+        if not _is_strict_int(slot_index):
+            raise ValueError(f"slot_index must be an integer, got {slot_index!r}.")
         existing_idx = self._find_assignment_index(day_of_week, slot_index)
         valid_slots = self._valid_slot_set(day_of_week)
-        if existing_idx is None and (
-            not _is_strict_int(slot_index) or slot_index not in valid_slots
-        ):
+        if existing_idx is None and slot_index not in valid_slots:
             raise ValueError(
                 f"slot_index {slot_index!r} does not exist on day_of_week={day_of_week} "
                 f"(valid slots: {sorted(valid_slots)})."
@@ -651,6 +651,11 @@ class ScheduleSandbox:
             )
         )
         return {"status": "cleared", "cleared": removed_dump}
+
+    @property
+    def diff_ops(self) -> list[ScheduleDiffOp]:
+        """Return a deep copy of recorded dry-run schedule diff operations."""
+        return [op.model_copy(deep=True) for op in self._diff_ops]
 
     def get_state(self) -> ScheduleStateDTO:
         """Return a deep copy of the current sandbox state."""

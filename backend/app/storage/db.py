@@ -179,7 +179,8 @@ class BackendStore:
 
     def get_chat_history(self, session_id: str, limit: int = 20) -> list[dict[str, str]]:
         """Return up to `limit` most recent messages for `session_id` in chronological order."""
-        if limit <= 0:
+        clean_session = session_id.strip()
+        if not clean_session or limit <= 0:
             return []
         with self._connection() as conn:
             rows = conn.execute(
@@ -194,7 +195,7 @@ class BackendStore:
                 )
                 ORDER BY created_at ASC, rowid ASC
                 """,
-                (session_id, limit),
+                (clean_session, limit),
             ).fetchall()
         return [{"role": str(row["role"]), "content": str(row["content"])} for row in rows]
 

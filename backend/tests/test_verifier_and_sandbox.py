@@ -465,6 +465,13 @@ def test_sandbox_assign_swap_clear_courses_and_build_proposal():
         sandbox.assign_course(day_of_week=1, slot_index=99, subject="非法槽位")
     with pytest.raises(ValueError):
         sandbox.clear_slot(day_of_week=1, slot_index=99)
+    # bool is a subclass of int in Python (True == 1); clear_slot must reject booleans even if slot 1 is occupied
+    sandbox.assign_course(day_of_week=1, slot_index=1, subject="高等数学")
+    with pytest.raises(ValueError, match="integer"):
+        sandbox.clear_slot(1, True)  # type: ignore[arg-type]
+    sandbox.clear_slot(1, 1)
+
+    assert len(sandbox.diff_ops) == 10
 
     proposal = sandbox.build_proposal(
         summary="安排高数与英语任务",
@@ -484,6 +491,8 @@ def test_sandbox_assign_swap_clear_courses_and_build_proposal():
         "swap_courses",
         "swap_courses",
         "clear_slot",
+        "clear_slot",
+        "assign_course",
         "clear_slot",
     ]
     assert len(proposal.proposed_state.assignments) == 1

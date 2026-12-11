@@ -170,7 +170,6 @@ async def run_chat_edit(
     sandbox = ScheduleSandbox(state)
     total_usage = UsageStats()
     final_reply = ""
-    last_content = ""
     completed_naturally = False
 
     try:
@@ -179,11 +178,9 @@ async def run_chat_edit(
                 messages, EDITOR_TOOL_SCHEMAS
             )
             total_usage = merge_usage(total_usage, step_usage)
-            if turn.content:
-                last_content = turn.content.strip()
 
             if not turn.tool_calls:
-                final_reply = last_content
+                final_reply = (turn.content or "").strip()
                 completed_naturally = True
                 break
 
@@ -241,7 +238,7 @@ async def run_chat_edit(
         )
         return
 
-    diff_ops = list(sandbox._diff_ops)
+    diff_ops = sandbox.diff_ops
     if diff_ops:
         violations = verify_schedule_state(
             sandbox.get_state(),
@@ -261,8 +258,8 @@ async def run_chat_edit(
             )
             return
 
-        summary = _build_proposal_summary(final_reply or last_content, diff_ops)
-        reply_text = final_reply or last_content or summary
+        summary = _build_proposal_summary(final_reply, diff_ops)
+        reply_text = final_reply or summary
         proposal = sandbox.build_proposal(
             summary=summary,
             reasoning=reply_text,
@@ -284,7 +281,7 @@ async def run_chat_edit(
         )
         return
 
-    reply_text = final_reply or last_content or "请提供需要调整的星期、课时或具体时间。"
+    reply_text = final_reply or "请提供需要调整的星期、课时或具体时间。"
     store.save_chat_message(clean_session, "user", clean_message)
     store.save_chat_message(clean_session, "assistant", reply_text)
     yield ChatEditStreamEvent(
