@@ -1,0 +1,30 @@
+# Superpowers & worktrees
+.superpowers/
+.worktrees/
+
+# Existing non-project learning workspace files (leave untouched)
+.agents/
+practice/
+LEARNING.md
+skills-lock.json
+
+# Node / Expo / React Native
+node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+mobile/android/
+mobile/ios/
+*.log
+npm-debug.log*
+
+# Python / Backend
+backend/.venv/
+backend/__pycache__/
+backend/.pytest_cache/
+backend/.env
+*.pyc
+*.pyo
+*.db
+*.sqlite
+*.sqlite3
