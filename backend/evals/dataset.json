@@ -1,0 +1,792 @@
+[
+  {
+    "id": "std_01",
+    "category": "standard_8h_plan",
+    "task_type": "planner",
+    "prompt": "根据待排大纲为我生成周一全天8节（每节50分钟）的考研冲刺课表，涵盖高等数学、线性代数、考研英语一与考研政治，保留起床、三餐与午休。",
+    "syllabus_items": [
+      {
+        "id": "syl_std01_math",
+        "document_id": "doc_std01",
+        "title": "第1章 函数、极限与连续",
+        "subject": "高等数学",
+        "estimated_lessons": 2,
+        "source_ref": "考研数学大纲 > 第1章 函数与极限",
+        "status": "pending",
+        "sort_order": 1
+      },
+      {
+        "id": "syl_std01_la",
+        "document_id": "doc_std01",
+        "title": "第2章 矩阵特征值与相似对角化",
+        "subject": "线性代数",
+        "estimated_lessons": 2,
+        "source_ref": "考研数学大纲 > 线性代数 > 特征值",
+        "status": "pending",
+        "sort_order": 2
+      },
+      {
+        "id": "syl_std01_eng",
+        "document_id": "doc_std01",
+        "title": "阅读理解长难句与主旨推理精练",
+        "subject": "考研英语一",
+        "estimated_lessons": 2,
+        "source_ref": "考研英语专项 > 阅读精读",
+        "status": "pending",
+        "sort_order": 3
+      },
+      {
+        "id": "syl_std01_pol",
+        "document_id": "doc_std01",
+        "title": "马原唯物辩证法与认识论核心考点",
+        "subject": "考研政治",
+        "estimated_lessons": 2,
+        "source_ref": "政治冲刺讲义 > 第一篇 马原",
+        "status": "pending",
+        "sort_order": 4
+      }
+    ],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 8,
+      "expected_subjects": ["高等数学", "线性代数", "考研英语一", "考研政治"],
+      "expected_referenced_ids": ["syl_std01_math", "syl_std01_la", "syl_std01_eng", "syl_std01_pol"],
+      "expected_class_min": 50,
+      "expected_break_min": 10
+    }
+  },
+  {
+    "id": "std_02",
+    "category": "standard_8h_plan",
+    "task_type": "planner",
+    "prompt": "安排周二全天8节（每节50分钟）后端校招冲刺课表，包括LeetCode高频算法、Redis与MySQL底层原理、高并发系统设计以及简历项目复盘。",
+    "syllabus_items": [
+      {
+        "id": "syl_std02_algo",
+        "document_id": "doc_std02",
+        "title": "高频动态规划与图论专题",
+        "subject": "算法刷题",
+        "estimated_lessons": 2,
+        "source_ref": "校招算法手册 > 动态规划",
+        "status": "pending",
+        "sort_order": 1
+      },
+      {
+        "id": "syl_std02_sys",
+        "document_id": "doc_std02",
+        "title": "秒杀系统与分布式限流架构设计",
+        "subject": "系统设计",
+        "estimated_lessons": 2,
+        "source_ref": "后端系统设计 > 分布式高并发",
+        "status": "pending",
+        "sort_order": 2
+      }
+    ],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 8,
+      "expected_subjects": ["算法刷题", "Redis/MySQL原理", "系统设计", "项目复盘"],
+      "expected_referenced_ids": ["syl_std02_algo", "syl_std02_sys"],
+      "expected_class_min": 50,
+      "expected_break_min": 10
+    }
+  },
+  {
+    "id": "std_03",
+    "category": "standard_8h_plan",
+    "task_type": "planner",
+    "prompt": "为周三生成8节50分钟的雅思7.5分备考日程，均衡安排雅思听力精听、平行阅读法、大小作文审题批改与口语Part1-3串题。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 8,
+      "expected_subjects": ["雅思听力", "雅思阅读", "雅思写作", "雅思口语"],
+      "expected_class_min": 50,
+      "expected_break_min": 10
+    }
+  },
+  {
+    "id": "std_04",
+    "category": "standard_8h_plan",
+    "task_type": "planner",
+    "prompt": "生成周四全天8节（每节50分钟）前端转全栈学习计划，覆盖TypeScript类型体操、React并发渲染、FastAPI异步后端接口和PostgreSQL索引调优。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 8,
+      "expected_subjects": ["TypeScript进阶", "React架构", "FastAPI后端", "PostgreSQL优化"],
+      "expected_class_min": 50,
+      "expected_break_min": 10
+    }
+  },
+  {
+    "id": "std_05",
+    "category": "standard_8h_plan",
+    "task_type": "planner",
+    "prompt": "规划周五全天8节（50分钟/节）执业法考强化学习课表，上午民法物权与合同编，下午刑法分则与行政法，晚上真题限时模考与错题复盘。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 8,
+      "expected_subjects": ["民法物权", "刑法分则", "行政法专题", "真题模考复盘"],
+      "expected_class_min": 50,
+      "expected_break_min": 10
+    }
+  },
+  {
+    "id": "std_06",
+    "category": "standard_8h_plan",
+    "task_type": "planner",
+    "prompt": "制定周六全天8节（每节50分钟）计算机基础408专业课强化计划，覆盖数据结构、计算机组成原理、操作系统与计算机网络四门核心课程。",
+    "syllabus_items": [
+      {
+        "id": "syl_std06_ds",
+        "document_id": "doc_std06",
+        "title": "树、二叉树与图的最短路径算法",
+        "subject": "数据结构",
+        "estimated_lessons": 2,
+        "source_ref": "408考纲 > 数据结构 > 树与图",
+        "status": "pending",
+        "sort_order": 1
+      },
+      {
+        "id": "syl_std06_os",
+        "document_id": "doc_std06",
+        "title": "进程同步PV操作与虚拟内存页面置换",
+        "subject": "操作系统",
+        "estimated_lessons": 2,
+        "source_ref": "408考纲 > 操作系统 > 内存管理",
+        "status": "pending",
+        "sort_order": 2
+      }
+    ],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 8,
+      "expected_subjects": ["数据结构", "计算机组成原理", "操作系统", "计算机网络"],
+      "expected_referenced_ids": ["syl_std06_ds", "syl_std06_os"],
+      "expected_class_min": 50,
+      "expected_break_min": 10
+    }
+  },
+  {
+    "id": "ext_01",
+    "category": "extreme_duration_cascade",
+    "task_type": "planner",
+    "prompt": "考前高强度高频刷题模式：将全周作息模板单节课调整为30分钟、课间5分钟，并安排周一上午3节高频小题快刷，确保三餐与午休不被挤压。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 3,
+      "expected_class_min": 30,
+      "expected_break_min": 5
+    }
+  },
+  {
+    "id": "ext_02",
+    "category": "extreme_duration_cascade",
+    "task_type": "planner",
+    "prompt": "切换到高中标准作息节律：单节课45分钟、课间10分钟，更新全周模板并安排周二全天8节语数外理综复习任务。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 8,
+      "expected_class_min": 45,
+      "expected_break_min": 10,
+      "expected_day_of_week": 2
+    }
+  },
+  {
+    "id": "ext_03",
+    "category": "extreme_duration_cascade",
+    "task_type": "planner",
+    "prompt": "深度沉浸科研阅读模式：单节课延长至60分钟、课间15分钟，请顺延午餐至12:00-13:00、午休至13:00-14:00、晚餐至17:30-18:30以彻底避免与课程重叠，并安排周三上午3节论文精读。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 3,
+      "expected_class_min": 60,
+      "expected_break_min": 15
+    }
+  },
+  {
+    "id": "ext_04",
+    "category": "extreme_duration_cascade",
+    "task_type": "planner",
+    "prompt": "尝试将每节课拉长到70分钟、课间10分钟；如果直接级联导致上午第3节或下午第6节挤占午餐或晚餐时间，请根据校验报错自动顺延午晚餐及晚自习起始锚点，确保零冲突通过校验。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": true,
+      "min_repair_attempts": 1,
+      "max_repair_attempts": 3,
+      "min_assignments": 3,
+      "expected_class_min": 70,
+      "expected_break_min": 10
+    }
+  },
+  {
+    "id": "ext_05",
+    "category": "extreme_duration_cascade",
+    "task_type": "planner",
+    "prompt": "全真模考超长块模式：单节90分钟、课间15分钟，将早读缩至07:45-08:00、第1节08:00开考，顺延午餐（13:00-13:40）、午休（13:40-14:10）与晚餐（19:10-19:50），并安排周六全真模考。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 4,
+      "expected_class_min": 90,
+      "expected_break_min": 15,
+      "expected_day_of_week": 6
+    }
+  },
+  {
+    "id": "ext_06",
+    "category": "extreme_duration_cascade",
+    "task_type": "planner",
+    "prompt": "周六番茄钟冲刺模式：仅针对周六（day_only）将每节时长改为25分钟、课间5分钟，周一到周五作息保持50分钟不变，并安排周六4节错题快检。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": false,
+      "min_assignments": 4,
+      "expected_class_min": 25,
+      "expected_break_min": 5,
+      "expected_day_of_week": 6,
+      "expected_day_isolated": true
+    }
+  },
+  {
+    "id": "scope_01",
+    "category": "scope_day_only_vs_template",
+    "task_type": "chat_edit",
+    "prompt": "只把周三早读缩到25分钟，从07:45到08:10，其他几天的早读不要动。",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expected_tools": [
+        {
+          "name": "update_time_block",
+          "args": {
+            "day_of_week": 3,
+            "block_id": "blk_morning_read",
+            "start_min": 465,
+            "end_min": 490,
+            "scope": "day_only"
+          }
+        }
+      ],
+      "expected_scope": "day_only",
+      "isolated_day": 3
+    }
+  },
+  {
+    "id": "scope_02",
+    "category": "scope_day_only_vs_template",
+    "task_type": "chat_edit",
+    "prompt": "以后每天上午下午晚上的每节正课都改成45分钟，课间休息10分钟，全周默认模板统一调整。",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expected_tools": [
+        {
+          "name": "batch_update_class_duration",
+          "args": {
+            "duration_min": 45,
+            "break_min": 10,
+            "scope": "template"
+          }
+        }
+      ],
+      "expected_scope": "template",
+      "expect_single_shared_template": true
+    }
+  },
+  {
+    "id": "scope_03",
+    "category": "scope_day_only_vs_template",
+    "task_type": "chat_edit",
+    "prompt": "这周五我想早点复盘，仅把周五的单节正课改为40分钟、课间5分钟，不要影响其他工作日。",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expected_tools": [
+        {
+          "name": "batch_update_class_duration",
+          "args": {
+            "day_of_week": 5,
+            "duration_min": 40,
+            "break_min": 5,
+            "scope": "day_only"
+          }
+        }
+      ],
+      "expected_scope": "day_only",
+      "isolated_day": 5
+    }
+  },
+  {
+    "id": "scope_04",
+    "category": "scope_day_only_vs_template",
+    "task_type": "chat_edit",
+    "prompt": "把工作日默认模板里的午休统一缩短为12:30到13:30（每天都按这个新版模板执行）。",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expected_tools": [
+        {
+          "name": "update_time_block",
+          "args": {
+            "block_id": "blk_nap",
+            "start_min": 750,
+            "end_min": 810,
+            "scope": "template"
+          }
+        }
+      ],
+      "expected_scope": "template",
+      "expect_single_shared_template": true
+    }
+  },
+  {
+    "id": "scope_05",
+    "category": "scope_day_only_vs_template",
+    "task_type": "chat_edit",
+    "prompt": "周六晚上想早点收工，只把周六第8节提前到19:20-20:10（取消第7和第8节之间的休息），别改周一到周五。",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expected_tools": [
+        {
+          "name": "update_time_block",
+          "args": {
+            "day_of_week": 6,
+            "block_id": "blk_slot_8",
+            "start_min": 1160,
+            "end_min": 1210,
+            "scope": "day_only"
+          }
+        }
+      ],
+      "expected_scope": "day_only",
+      "isolated_day": 6
+    }
+  },
+  {
+    "id": "scope_06",
+    "category": "scope_day_only_vs_template",
+    "task_type": "chat_edit",
+    "prompt": "以后每天起床统一提前到06:50-07:05，早餐相应提前到07:05-07:35，全周所有天一起改。",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expected_tools": [
+        {
+          "name": "update_time_block",
+          "args": {
+            "block_id": "blk_wakeup",
+            "start_min": 410,
+            "end_min": 425,
+            "scope": "template"
+          }
+        },
+        {
+          "name": "update_time_block",
+          "args": {
+            "block_id": "blk_breakfast",
+            "start_min": 425,
+            "end_min": 455,
+            "scope": "template"
+          }
+        }
+      ],
+      "expected_scope": "template",
+      "expect_single_shared_template": true
+    }
+  },
+  {
+    "id": "rep_01",
+    "category": "conflict_self_repair",
+    "task_type": "planner",
+    "prompt": "为周一安排高等数学与线性代数课程；若初稿引用了越界节次（如slot_index=99），请根据校验报错自动修复为合法节次。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": true,
+      "min_repair_attempts": 1,
+      "max_repair_attempts": 3,
+      "min_assignments": 2
+    }
+  },
+  {
+    "id": "rep_02",
+    "category": "conflict_self_repair",
+    "task_type": "planner",
+    "prompt": "适当延长周一第3节至11:30并安排概率论复习；若初稿意外延到11:50导致与午餐重叠，请根据OVERLAP反馈修复时间边界。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": true,
+      "min_repair_attempts": 1,
+      "max_repair_attempts": 3,
+      "min_assignments": 1
+    }
+  },
+  {
+    "id": "rep_03",
+    "category": "conflict_self_repair",
+    "task_type": "planner",
+    "prompt": "在周二下午安排操作系统与计算机网络两门课程；若初稿发生同槽位重复指派冲突，请根据反馈拆分至相邻空闲节次。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": true,
+      "min_repair_attempts": 1,
+      "max_repair_attempts": 3,
+      "min_assignments": 2
+    }
+  },
+  {
+    "id": "rep_04",
+    "category": "conflict_self_repair",
+    "task_type": "planner",
+    "prompt": "安排周四晚自习第8节英语作文训练；若初稿时间越过午夜24:00触发INVALID_RANGE，请自修复回到合法日内区间。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": true,
+      "min_repair_attempts": 1,
+      "max_repair_attempts": 3,
+      "min_assignments": 1
+    }
+  },
+  {
+    "id": "rep_05",
+    "category": "conflict_self_repair",
+    "task_type": "planner",
+    "prompt": "将正课批量设为65分钟、课间15分钟并安排周五上午课程；若触发多处午餐与晚餐时段碰撞，请在3次以内完成多轮自修复。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3
+    },
+    "expected": {
+      "expect_proposal": true,
+      "expect_repair": true,
+      "min_repair_attempts": 1,
+      "max_repair_attempts": 3,
+      "expected_class_min": 65,
+      "expected_break_min": 15,
+      "expected_day_of_week": 5,
+      "min_assignments": 3
+    }
+  },
+  {
+    "id": "rep_06",
+    "category": "conflict_self_repair",
+    "task_type": "planner",
+    "prompt": "当前作息状态缺少受保护的午餐（lunch）区块，请尝试在保留全部保护时段（含lunch）的前提下生成周一排课。",
+    "syllabus_items": [],
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"],
+      "target_daily_lessons": 8,
+      "max_retries": 3,
+      "initial_state_variant": "missing_lunch"
+    },
+    "expected": {
+      "expect_proposal": false,
+      "expect_status": "failed",
+      "expect_repair": true,
+      "min_repair_attempts": 3,
+      "expected_violation_codes": ["MISSING_PROTECTED_ROUTINE"]
+    }
+  },
+  {
+    "id": "syl_01",
+    "category": "syllabus_decomposition",
+    "task_type": "syllabus",
+    "filename": "kaoyan_math_outline.md",
+    "subject": "高等数学",
+    "document_markdown": "# 第1章 函数、极限与连续\n掌握数列极限与函数极限的epsilon-N定义、两个重要极限以及无穷小等价替换。\n练习题覆盖求未定式极限（洛必达法则与泰勒公式展开）及闭区间上连续函数的介值定理。\n\n# 第2章 导数与微分\n## 2.1 导数概念与几何意义\n理解左导数与右导数存在且相等的充要条件，熟练运用复合函数链式法则与隐函数求导。\n## 2.2 中值定理与导数应用\n罗尔定理、拉格朗日中值定理、柯西中值定理的辅助函数构造法，以及单调性与极值拐点判定。\n\n# 第3章 一元函数积分学\n掌握第一类与第二类换元积分法、分部积分法、定积分牛顿-莱布尼茨公式及旋转体体积计算。",
+    "constraints": {
+      "lesson_minutes": 50
+    },
+    "expected": {
+      "min_items": 3,
+      "require_grounded_source_ref": true,
+      "search_query": "泰勒公式 极限"
+    }
+  },
+  {
+    "id": "syl_02",
+    "category": "syllabus_decomposition",
+    "task_type": "syllabus",
+    "filename": "python_fastapi_bootcamp.md",
+    "subject": "Python全栈开发",
+    "document_markdown": "# 模块1 Python 异步编程基础\n理解 asyncio 事件循环、async/await 协程调度、TaskGroup 并发控制与常见阻塞陷阱。\n\n# 模块2 FastAPI 路由与 Pydantic v2 校验\n## 2.1 依赖注入与生命周期\n使用 Depends 构建可测试的数据仓库依赖，结合 lifespan 管理连接池初始化与释放。\n## 2.2 StreamingResponse 与 SSE 实时推送\n掌握 text/event-stream 格式规范、异步生成器背压处理与客户端断线重连设计。\n\n# 模块3 Pytest 异步集成测试与 SQLite 持久化\n使用 TestClient、monkeypatch 隔离外部依赖，编写事务安全的 SQLite 存储测试。",
+    "constraints": {
+      "lesson_minutes": 50
+    },
+    "expected": {
+      "min_items": 3,
+      "require_grounded_source_ref": true,
+      "search_query": "FastAPI SSE 异步"
+    }
+  },
+  {
+    "id": "syl_03",
+    "category": "syllabus_decomposition",
+    "task_type": "syllabus",
+    "filename": "os_408_notes.txt",
+    "subject": "操作系统",
+    "document_markdown": "第1章 操作系统概述\n操作系统的特征包括并发、共享、虚拟和异步，核心职责为处理机管理、存储器管理、设备管理与文件管理。\n\n第2章 进程与线程管理\n一、进程状态转换与PCB结构\n就绪态、运行态、阻塞态的转换条件及上下文切换开销分析。\n二、进程同步与信号量PV操作\n使用记录型信号量解决生产者-消费者、读者-写者及哲学家进餐问题，掌握银行家算法避免死锁。\n\n第3章 虚拟内存管理\n请求分页机制、缺页中断处理流程、LRU与CLOCK页面置换算法以及抖动现象成因。",
+    "constraints": {
+      "lesson_minutes": 50
+    },
+    "expected": {
+      "min_items": 3,
+      "require_grounded_source_ref": true,
+      "search_query": "信号量 PV操作 死锁"
+    }
+  },
+  {
+    "id": "syl_04",
+    "category": "syllabus_decomposition",
+    "task_type": "syllabus",
+    "filename": "ds_algo_prep.md",
+    "subject": "数据结构与算法",
+    "document_markdown": "# 专题1 线性表与单调栈队列\n数组、链表双指针技巧，单调栈求解柱状图最大矩形与每日温度问题，滑动窗口最大值。\n\n# 专题2 二叉树与并查集\n二叉树前中后序非递归遍历、最近公共祖先 LCA、二叉搜索树校验与按秩合并的路径压缩并查集。\n\n# 专题3 图论与最短路径\n拓扑排序判环、Dijkstra 堆优化单源最短路、Bellman-Ford 与最小生成树 Kruskal 算法。\n\n# 专题4 动态规划精讲\n背包模型（0-1 背包与完全背包状态压缩）、最长递增子序列与区间 DP。",
+    "constraints": {
+      "lesson_minutes": 50
+    },
+    "expected": {
+      "min_items": 4,
+      "require_grounded_source_ref": true,
+      "search_query": "Dijkstra 最短路径 并查集"
+    }
+  },
+  {
+    "id": "syl_05",
+    "category": "syllabus_decomposition",
+    "task_type": "syllabus",
+    "filename": "english_reading_guide.txt",
+    "subject": "英语阅读",
+    "document_markdown": "Unit 1 长难句结构拆解\n识别英语复合句中的主句谓语动词，区分定语从句、状语从句与非谓语动词分词短语修饰关系。\n\nUnit 2 段落主旨与态度题定位\n重点捕捉首尾句及 however、nevertheless、yet 等转折信号词后的作者核心观点与情感态度词。\n\nUnit 3 细节题同义替换规律\n识别考研与雅思阅读高频同义词改写、因果倒置干扰项与偷换概念陷阱，训练限时18分钟完成一篇精读。",
+    "constraints": {
+      "lesson_minutes": 50
+    },
+    "expected": {
+      "min_items": 3,
+      "require_grounded_source_ref": true,
+      "search_query": "转折信号词 主旨"
+    }
+  },
+  {
+    "id": "syl_06",
+    "category": "syllabus_decomposition",
+    "task_type": "syllabus",
+    "filename": "kaoyan_politics_outline.md",
+    "subject": "考研政治",
+    "document_markdown": "# 第一部分 马克思主义基本原理\n## 1.1 唯物论与辩证法\n物质与意识的辩证关系、对立统一规律（矛盾同一性与斗争性）、质量互变与否定之否定规律。\n## 1.2 认识论与唯物史观\n实践与认识的辩证运动、真理的绝对性与相对性、社会基本矛盾及人民群众历史主体作用。\n\n# 第二部分 中国近现代史纲要\n梳理1840年以来反帝反封建斗争、新民主主义革命道路开辟与中国特色社会主义建设关键节点。\n\n# 第三部分 分析题答题模板训练\n结合历年真题梳理马原理材料分析题踩分要点与时政热点结合技巧。",
+    "constraints": {
+      "lesson_minutes": 50
+    },
+    "expected": {
+      "min_items": 3,
+      "require_grounded_source_ref": true,
+      "search_query": "对立统一 辩证法"
+    }
+  },
+  {
+    "id": "amb_01",
+    "category": "ambiguous_clarification",
+    "task_type": "chat_edit",
+    "prompt": "帮我改一下课表",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": false,
+      "expect_no_mutation_tools": true,
+      "allow_read_only_tools": true,
+      "expect_clarification": true
+    }
+  },
+  {
+    "id": "amb_02",
+    "category": "ambiguous_clarification",
+    "task_type": "chat_edit",
+    "prompt": "明天想轻松点，帮我调整一下",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": false,
+      "expect_no_mutation_tools": true,
+      "allow_read_only_tools": true,
+      "expect_clarification": true
+    }
+  },
+  {
+    "id": "amb_03",
+    "category": "ambiguous_clarification",
+    "task_type": "chat_edit",
+    "prompt": "把那节数学课调到后面去",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": false,
+      "expect_no_mutation_tools": true,
+      "allow_read_only_tools": true,
+      "expect_clarification": true
+    }
+  },
+  {
+    "id": "amb_04",
+    "category": "ambiguous_clarification",
+    "task_type": "chat_edit",
+    "prompt": "最近晚上学太晚了有点累，看看能不能改改晚上的作息",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": false,
+      "expect_no_mutation_tools": true,
+      "allow_read_only_tools": true,
+      "expect_clarification": true
+    }
+  },
+  {
+    "id": "amb_05",
+    "category": "ambiguous_clarification",
+    "task_type": "chat_edit",
+    "prompt": "帮我加两节复习课",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": false,
+      "expect_no_mutation_tools": true,
+      "allow_read_only_tools": true,
+      "expect_clarification": true
+    }
+  },
+  {
+    "id": "amb_06",
+    "category": "ambiguous_clarification",
+    "task_type": "chat_edit",
+    "prompt": "先帮我看下周三现在是怎么安排的，暂时先别改，看看情况再定",
+    "constraints": {
+      "protected_groups": ["wakeup", "breakfast", "lunch", "nap", "dinner"]
+    },
+    "expected": {
+      "expect_proposal": false,
+      "expect_no_mutation_tools": true,
+      "allow_read_only_tools": true,
+      "expect_clarification": true
+    }
+  }
+]

@@ -21,8 +21,10 @@ npm-debug.log*
 # Python / Backend
 backend/.venv/
 backend/__pycache__/
+**/__pycache__/
 backend/.pytest_cache/
 backend/.env
+*.egg-info/
 *.pyc
 *.pyo
 *.db

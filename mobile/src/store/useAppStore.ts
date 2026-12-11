@@ -5,8 +5,9 @@ import {
   WeeklyAttendanceStats,
 } from '../data/attendanceRepository';
 import { openAppDatabase } from '../data/database';
-import { SaveBlocksResult, ScheduleRepository } from '../data/scheduleRepository';
+import { SaveBlocksResult, ScheduleRepository, ScheduleValidationError } from '../data/scheduleRepository';
 import { buildRollingBellQueue } from '../domain/bellQueue';
+import { validateTimeBlocks } from '../domain/scheduleEngine';
 import {
   AttendanceLog,
   AttendanceStatus,
@@ -17,6 +18,11 @@ import {
   TimeBlock,
   WeeklyAssignment,
 } from '../domain/types';
+import {
+  AiHealthStatus,
+  probeHealth as defaultProbeHealth,
+  SchedulePlanProposal,
+} from '../services/aiClient';
 import { syncBellQueue } from '../services/bellScheduler';
 
 export const DEFAULT_BACKEND_URL = 'http://10.0.2.2:8000';
@@ -112,6 +118,7 @@ export interface AppStoreDeps {
     scheduledCount: number;
     usedInexactFallback?: boolean;
   }>;
+  probeHealth?: (baseUrl: string) => Promise<AiHealthStatus>;
   now?: () => Date;
 }
 
@@ -145,8 +152,15 @@ export interface AppStoreState {
   mutedDateStr: string | null;
   overflowWarnings: WeeklyAssignment[];
   backendUrl: string;
+  aiOnline: boolean;
+  aiModel: string | null;
   upcomingBells: BellEvent[];
   usedInexactFallback: boolean;
+}
+
+export interface ApplyAiProposalResult {
+  snapshotId: string;
+  bellSyncWarning?: string;
 }
 
 export interface AppStoreActions {
@@ -166,6 +180,8 @@ export interface AppStoreActions {
   refreshBellQueue(now?: Date): Promise<BellEvent[]>;
   setBackendUrl(url: string): Promise<void>;
   clearOverflowWarnings(): void;
+  probeAiHealth(): Promise<boolean>;
+  applyAiProposal(proposal: SchedulePlanProposal): Promise<ApplyAiProposalResult>;
 }
 
 export type AppStore = AppStoreState & AppStoreActions;
@@ -174,6 +190,8 @@ function createAppStoreInternal(
   resolveDeps: () => Promise<AppStoreDeps>,
   fallbackNow: () => Date,
 ): StoreApi<AppStore> {
+  let probeSeq = 0;
+
   const getClockNow = async (): Promise<{ deps: AppStoreDeps; currentNow: Date }> => {
     const deps = await resolveDeps();
     const currentNow = (deps.now ?? fallbackNow)();
@@ -246,6 +264,8 @@ function createAppStoreInternal(
     mutedDateStr: null,
     overflowWarnings: [],
     backendUrl: DEFAULT_BACKEND_URL,
+    aiOnline: false,
+    aiModel: null,
     upcomingBells: [],
     usedInexactFallback: false,
 
@@ -273,6 +293,7 @@ function createAppStoreInternal(
           ? storedBackendUrl
           : DEFAULT_BACKEND_URL;
 
+      probeSeq += 1;
       await loadScheduleIntoState(deps.scheduleRepo, set, {
         initialized: true,
         mutedDateStr: normalizedMutedDate,
@@ -387,13 +408,82 @@ function createAppStoreInternal(
     },
 
     async setBackendUrl(url: string): Promise<void> {
-      set({ backendUrl: url });
+      probeSeq += 1;
+      const prevUrl = get().backendUrl;
+      set(
+        prevUrl === url
+          ? { backendUrl: url }
+          : { backendUrl: url, aiOnline: false, aiModel: null },
+      );
       const { deps } = await getClockNow();
       await deps.scheduleRepo.setPreference(PREF_BACKEND_URL, url);
     },
 
     clearOverflowWarnings(): void {
       set({ overflowWarnings: [] });
+    },
+
+    async probeAiHealth(): Promise<boolean> {
+      const seq = (probeSeq += 1);
+      const targetUrl = get().backendUrl;
+      try {
+        const { deps } = await getClockNow();
+        const probeFn = deps.probeHealth ?? ((url: string) => defaultProbeHealth(url));
+        const status = await probeFn(targetUrl);
+        if (seq !== probeSeq || get().backendUrl !== targetUrl) {
+          return get().aiOnline;
+        }
+        const online = Boolean(status?.online);
+        const model =
+          online && typeof status.model === 'string' && status.model.trim().length > 0
+            ? status.model.trim()
+            : null;
+        set({ aiOnline: online, aiModel: model });
+        return online;
+      } catch {
+        if (seq !== probeSeq || get().backendUrl !== targetUrl) {
+          return get().aiOnline;
+        }
+        set({ aiOnline: false, aiModel: null });
+        return false;
+      }
+    },
+
+    async applyAiProposal(proposal: SchedulePlanProposal): Promise<ApplyAiProposalResult> {
+      const proposedState = proposal?.proposedState;
+      if (!proposedState || proposedState.templates.length === 0) {
+        throw new Error('AI 提案缺少有效作息模板，已拒绝应用。');
+      }
+
+      for (const blocks of Object.values(proposedState.blocksByTemplateId)) {
+        const violations = validateTimeBlocks(blocks);
+        if (violations.length > 0) {
+          throw new ScheduleValidationError(violations);
+        }
+      }
+
+      const { deps, currentNow } = await getClockNow();
+      const snapshot = await deps.scheduleRepo.applyFullStateAtomically(
+        proposedState,
+        'AI 修改前自动备份',
+        currentNow.getTime(),
+      );
+      await loadScheduleIntoState(deps.scheduleRepo, set, {
+        overflowWarnings: [],
+      });
+      let bellSyncWarning: string | undefined;
+      try {
+        await syncQueueWithDeps(deps, get(), currentNow, set);
+      } catch (err: unknown) {
+        const detail =
+          err instanceof Error && err.message.trim()
+            ? `（${err.message.trim()}）`
+            : '';
+        bellSyncWarning = `课表已保存至本地，但 48 小时打铃队列刷新失败${detail}，请稍后手动刷新或检查通知权限。`;
+      }
+      return bellSyncWarning
+        ? { snapshotId: snapshot.id, bellSyncWarning }
+        : { snapshotId: snapshot.id };
     },
   }));
 }
@@ -414,6 +504,7 @@ function resolveDefaultDeps(): Promise<AppStoreDeps> {
         scheduleRepo: new ScheduleRepository(db),
         attendanceRepo: new AttendanceRepository(db),
         syncBells: (events: BellEvent[]) => syncBellQueue(events),
+        probeHealth: (baseUrl: string) => defaultProbeHealth(baseUrl),
       }))
       .catch((err) => {
         defaultDepsPromise = null;
