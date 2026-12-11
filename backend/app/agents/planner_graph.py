@@ -15,7 +15,7 @@ from app.engine.verifier import (
     _is_strict_int,
     verify_schedule_state,
 )
-from app.llm.client import LLMClient
+from app.llm.client import LLMClient, merge_usage
 from app.schemas.schedule import (
     EditScope,
     SchedulePlanProposal,
@@ -122,15 +122,7 @@ def _safe_day_of_week(day: int) -> int | None:
     return day if _is_strict_int(day) and 1 <= day <= 7 else None
 
 
-def _merge_usage(acc: UsageStats, step: UsageStats) -> UsageStats:
-    step_total = step.total_tokens or (step.prompt_tokens + step.completion_tokens)
-    return UsageStats(
-        prompt_tokens=acc.prompt_tokens + step.prompt_tokens,
-        completion_tokens=acc.completion_tokens + step.completion_tokens,
-        total_tokens=acc.total_tokens + step_total,
-        latency_ms=round(acc.latency_ms + step.latency_ms, 2),
-        model=step.model or acc.model,
-    )
+_merge_usage = merge_usage
 
 
 def _build_initial_messages(

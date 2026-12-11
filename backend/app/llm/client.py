@@ -35,6 +35,18 @@ class ToolTurnResponse(BaseModel):
     tool_calls: list[ToolCallDTO] = Field(default_factory=list)
 
 
+def merge_usage(acc: UsageStats, step: UsageStats) -> UsageStats:
+    """Accumulate token and latency statistics across multi-step LLM calls."""
+    step_total = step.total_tokens or (step.prompt_tokens + step.completion_tokens)
+    return UsageStats(
+        prompt_tokens=acc.prompt_tokens + step.prompt_tokens,
+        completion_tokens=acc.completion_tokens + step.completion_tokens,
+        total_tokens=acc.total_tokens + step_total,
+        latency_ms=round(acc.latency_ms + step.latency_ms, 2),
+        model=step.model or acc.model,
+    )
+
+
 class LLMClient(Protocol):
     """Protocol implemented by live and mock LLM clients across planner, editor, RAG, and evals."""
 

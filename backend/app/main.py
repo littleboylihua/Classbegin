@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.schedule import router as schedule_router
 from app.config import Settings, get_settings
-from app.dependencies import get_llm_client
+from app.dependencies import get_backend_store, get_llm_client
 
 
 def create_app() -> FastAPI:

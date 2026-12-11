@@ -5,6 +5,7 @@ from app.llm.client import (
     OpenAICompatibleClient,
     ToolCallDTO,
     ToolTurnResponse,
+    merge_usage,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "OpenAICompatibleClient",
     "ToolCallDTO",
     "ToolTurnResponse",
+    "merge_usage",
 ]
